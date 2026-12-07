@@ -45,6 +45,11 @@
             {{ fmtQuota(quotaFor(c).quota.remaining, quotaFor(c).quota) }} /
             {{ fmtQuota(quotaFor(c).quota.limit, quotaFor(c).quota) }}
           </div>
+          <div v-else-if="c.quota_type === 'zhipu'">
+            <div v-for="w in quotaFor(c).quota.windows" :key="w.label">
+              {{ w.label }}：{{ fmtCount(w.remaining) }} / {{ fmtCount(w.limit) }}
+            </div>
+          </div>
         </template>
         <span v-else>-</span>
       </div>
@@ -93,7 +98,7 @@ import TestChannelModal from '../components/TestChannelModal.vue'
 const columns = [
   { title: 'ID', dataIndex: 'id', width: 60 },
   { title: '名称', dataIndex: 'name', key: 'name' },
-  { title: '额度', key: 'quota', width: 120 },
+  { title: '额度', key: 'quota', width: 140 },
   { title: '地址', key: 'base_url' },
   { title: '优先级', dataIndex: 'priority', width: 80 },
   { title: '模型数', key: 'models', width: 80 },
@@ -122,6 +127,12 @@ async function refreshQuotas() {
 function formatPercent(value) {
   if (value === null || value === undefined) return '-'
   return Number(value.toFixed(2)) + '%'
+}
+
+// 智谱的积分是原始个数（如 4999/5000），只加千分位，不做单位换算
+function fmtCount(value) {
+  if (value === null || value === undefined) return '-'
+  return Number(value).toLocaleString('zh-CN')
 }
 
 // new-api 的额度是 quota 单位，按后端下发的 quota_per_unit（500000 quota = ¥1）折算成金额数字，

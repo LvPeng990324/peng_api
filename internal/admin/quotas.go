@@ -20,14 +20,23 @@ const (
 	maxQuotaErrorBytes    = 4 << 10
 )
 
+// quotaWindow 是带时间窗的套餐额度（智谱的 5 小时 / 每周积分窗）：
+// 每个窗口自带剩余与总额，前端按 label 逐行渲染成「剩余 / 总额」。
+type quotaWindow struct {
+	Label     string `json:"label"`
+	Remaining *int64 `json:"remaining,omitempty"`
+	Limit     *int64 `json:"limit,omitempty"`
+}
+
 type channelQuota struct {
-	Used      *int64   `json:"used,omitempty"`
-	Limit     *int64   `json:"limit,omitempty"`
-	Remaining *int64   `json:"remaining,omitempty"`
-	Balance   *string  `json:"balance,omitempty"`
-	FiveHour  *float64 `json:"five_hour,omitempty"`
-	Weekly    *float64 `json:"weekly,omitempty"`
-	Total     *float64 `json:"total,omitempty"`
+	Used      *int64        `json:"used,omitempty"`
+	Limit     *int64        `json:"limit,omitempty"`
+	Remaining *int64        `json:"remaining,omitempty"`
+	Balance   *string       `json:"balance,omitempty"`
+	FiveHour  *float64      `json:"five_hour,omitempty"`
+	Weekly    *float64      `json:"weekly,omitempty"`
+	Total     *float64      `json:"total,omitempty"`
+	Windows   []quotaWindow `json:"windows,omitempty"`
 	// QuotaPerUnit 是 quota 单位与货币单位的换算比例（new-api 默认 500000 quota = ¥1）；
 	// 与 used/limit/remaining 一起下发给前端换算展示，原始 quota 数值不在这里折算。
 	QuotaPerUnit *int64 `json:"quota_per_unit,omitempty"`
@@ -83,6 +92,11 @@ var quotaSources = map[string]quotaSource{
 		urlFrom:       newAPIURL,
 		requiresToken: true,
 		Fetch:         fetchNewAPI,
+	},
+	"zhipu": {
+		Label: "智谱 GLM",
+		URL:   "https://open.bigmodel.cn/api/monitor/usage/quota/limit",
+		Fetch: fetchZhipu,
 	},
 }
 
@@ -342,6 +356,58 @@ func fetchNewAPI(ctx context.Context, client *http.Client, url string, in quotaR
 	return &channelQuota{
 		Used: &used, Limit: &limit, Remaining: &remaining, QuotaPerUnit: &perUnit,
 	}, nil
+}
+
+// 智谱 GLM Coding Plan 的额度窗口按 unit 区分：3 是 5 小时窗，6 是每周窗。
+var zhipuWindowLabels = map[int]string{3: "5h", 6: "周"}
+
+// fetchZhipu 读取套餐积分窗口，只取剩余与总额。上游的 percentage 向上取整成整数
+// （已用 0 也可能返回 1），remaining 也不是 usage-currentValue 的精确差，
+// 两个都不参与展示，避免出现「百分比和积分对不上」的观感。
+// 该接口只有套餐额度口径，没有账户余额，按量付费的钱包查不到。
+func fetchZhipu(ctx context.Context, client *http.Client, url string, in quotaRequest) (*channelQuota, error) {
+	var body struct {
+		Code int    `json:"code"`
+		Msg  string `json:"msg"`
+		Data struct {
+			Limits []struct {
+				Type      string `json:"type"`
+				Unit      int    `json:"unit"`
+				Usage     int64  `json:"usage"`
+				Remaining *int64 `json:"remaining"`
+			} `json:"limits"`
+		} `json:"data"`
+	}
+	if err := getQuota(ctx, client, url, in.APIKey, &body); err != nil {
+		return nil, err
+	}
+	// 智谱在 HTTP 200 里用 code 表达业务失败（如密钥无权限）
+	if body.Code != 200 {
+		return nil, fmt.Errorf("zhipu quota returned code %d: %s", body.Code, body.Msg)
+	}
+	windows := make(map[string]quotaWindow, len(body.Data.Limits))
+	for _, limit := range body.Data.Limits {
+		label, ok := zhipuWindowLabels[limit.Unit]
+		if !ok || limit.Type != "CREDIT_LIMIT" {
+			continue
+		}
+		window := quotaWindow{Label: label, Remaining: limit.Remaining}
+		if limit.Usage > 0 {
+			total := limit.Usage
+			window.Limit = &total
+		}
+		windows[label] = window
+	}
+	quota := &channelQuota{}
+	for _, label := range []string{"5h", "周"} {
+		if window, ok := windows[label]; ok {
+			quota.Windows = append(quota.Windows, window)
+		}
+	}
+	if len(quota.Windows) == 0 {
+		return nil, fmt.Errorf("zhipu returned no credit limit window")
+	}
+	return quota, nil
 }
 
 func (h quotaAPI) listQuotaTypes(w http.ResponseWriter, r *http.Request) {

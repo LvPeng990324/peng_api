@@ -355,3 +355,59 @@ func TestChannelQuotaAPINewAPI(t *testing.T) {
 		t.Errorf("new-api missing from quota types: %v", typesResp)
 	}
 }
+
+// 智谱把两个积分窗口混在 limits[] 里用 unit 区分，且顺序不保证，按 unit 归位成 5h / 周。
+func TestQuotaServiceZhipuWindows(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/monitor/usage/quota/limit" {
+			t.Errorf("request = %s %s", r.Method, r.URL.Path)
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer zhipu-key" {
+			t.Errorf("Authorization = %q", got)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":200,"msg":"操作成功","data":{"level":"lite","limits":[
+			{"type":"CREDIT_LIMIT","unit":6,"number":1,"usage":5000,"currentValue":869,"remaining":4130,"percentage":17,"nextResetTime":1797213657983},
+			{"type":"CREDIT_LIMIT","unit":3,"number":5,"usage":5000,"currentValue":0,"remaining":4999,"percentage":1,"nextResetTime":1796627206613},
+			{"type":"MCP_LIMIT","unit":3,"number":5,"usage":100,"currentValue":0,"remaining":100,"percentage":0,"nextResetTime":1796627206613}
+		]},"success":true}`))
+	}))
+	defer upstream.Close()
+
+	svc := newQuotaService()
+	svc.client = upstream.Client()
+	svc.setURL("zhipu", upstream.URL+"/api/monitor/usage/quota/limit")
+	quota, err := svc.fetch(context.Background(), "zhipu", quotaRequest{APIKey: "zhipu-key"})
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	if len(quota.Windows) != 2 {
+		t.Fatalf("windows = %+v", quota.Windows)
+	}
+	fiveHour, weekly := quota.Windows[0], quota.Windows[1]
+	if fiveHour.Label != "5h" || weekly.Label != "周" {
+		t.Fatalf("window order = %+v", quota.Windows)
+	}
+	if fiveHour.Remaining == nil || *fiveHour.Remaining != 4999 || fiveHour.Limit == nil || *fiveHour.Limit != 5000 {
+		t.Errorf("5h = %+v", fiveHour)
+	}
+	if weekly.Remaining == nil || *weekly.Remaining != 4130 || weekly.Limit == nil || *weekly.Limit != 5000 {
+		t.Errorf("weekly = %+v", weekly)
+	}
+}
+
+// 业务失败走 HTTP 200 + code，必须当成错误而不是空数据。
+func TestQuotaServiceZhipuBusinessError(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":401,"msg":"令牌无效","data":null,"success":false}`))
+	}))
+	defer upstream.Close()
+
+	svc := newQuotaService()
+	svc.client = upstream.Client()
+	svc.setURL("zhipu", upstream.URL)
+	if _, err := svc.fetch(context.Background(), "zhipu", quotaRequest{APIKey: "bad"}); err == nil {
+		t.Fatal("expected error")
+	}
+}
