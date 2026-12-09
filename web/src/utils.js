@@ -169,3 +169,19 @@ export function liveOutput(l) {
 export function logRowKey(l) {
   return l.live_key || l.id
 }
+
+// 参数覆盖值是否为条件规则：与后端 store.ParseOverrideRule 同口径（map 且恰好只含 when/set 两键），
+// 多键对象按普通对象值处理，避免界面显示「仅当等于」而后端按整个对象无条件覆盖
+export function isCondRule(v) {
+  return !!v && typeof v === 'object' && !Array.isArray(v) &&
+    Object.keys(v).length === 2 && 'when' in v && 'set' in v
+}
+
+// 模态框宽度：用 CSS min() 让「内容量」决定上限、「视口宽度」决定下限，窄屏自动收窄到 92~94vw，
+// 不需要监听 resize。antd 的 width 接受字符串并直接作为内联 width，故可直接传入。
+export const MODAL_WIDTH = {
+  sm: 'min(560px, 92vw)',  // 字段极少
+  md: 'min(720px, 92vw)',  // 常规表单、两列表格
+  lg: 'min(880px, 94vw)',  // 多列排布的表单、多列表格
+  xl: 'min(1040px, 94vw)', // 长列表、请求详情等需要横向空间的场景
+}

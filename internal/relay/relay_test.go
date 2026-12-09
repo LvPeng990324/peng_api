@@ -61,6 +61,59 @@ func TestRequestBodyOverridesKeepOriginalModel(t *testing.T) {
 	}
 }
 
+// 条件覆盖：{when,set} 只在请求值命中 when 时改写；未命中时保留客户端原值。
+func TestRequestBodyConditionalOverride(t *testing.T) {
+	rule := map[string]any{"when": "none", "set": "high"}
+	cases := []struct {
+		name, body, want string
+	}{
+		{"hit", `{"model":"m","reasoning_effort":"none"}`, `"reasoning_effort":"high"`},
+		{"miss", `{"model":"m","reasoning_effort":"low"}`, `"reasoning_effort":"low"`},
+		{"absent", `{"model":"m"}`, `reasoning_effort`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			req, err := parseRequestBody([]byte(c.body))
+			if err != nil {
+				t.Fatalf("parseRequestBody: %v", err)
+			}
+			req.applyOverrides(map[string]any{"reasoning_effort": rule})
+			out, err := req.bytesFor("upstream")
+			if err != nil {
+				t.Fatalf("bytesFor: %v", err)
+			}
+			if c.name == "absent" {
+				if strings.Contains(string(out), `"reasoning_effort"`) {
+					t.Errorf("absent field should stay absent: %s", out)
+				}
+				return
+			}
+			if !strings.Contains(string(out), c.want) {
+				t.Errorf("want %s, got %s", c.want, out)
+			}
+		})
+	}
+	// 与无条件覆盖混用：无条件项始终生效，条件项按需生效
+	req, _ := parseRequestBody([]byte(`{"model":"m","reasoning_effort":"none","temperature":0.2}`))
+	req.applyOverrides(map[string]any{
+		"reasoning_effort": rule,
+		"temperature":      float64(1),
+	})
+	out, _ := req.bytesFor("upstream")
+	if !strings.Contains(string(out), `"reasoning_effort":"high"`) || !strings.Contains(string(out), `"temperature":1`) {
+		t.Errorf("mixed overrides: %s", out)
+	}
+	// 对象型 when：不参与比较（既不命中也不 panic，转发路径禁止 panic）
+	req, _ = parseRequestBody([]byte(`{"model":"m","response_format":{"type":"json_object"}}`))
+	req.applyOverrides(map[string]any{
+		"response_format": map[string]any{"when": map[string]any{"type": "json_object"}, "set": "rewritten"},
+	})
+	out, _ = req.bytesFor("upstream")
+	if !strings.Contains(string(out), `"response_format":{"type":"json_object"}`) {
+		t.Errorf("object when must never rewrite: %s", out)
+	}
+}
+
 func TestNewUUIDFormat(t *testing.T) {
 	a, err := newUUID()
 	if err != nil {

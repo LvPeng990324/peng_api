@@ -3,6 +3,8 @@ package relay
 import (
 	"encoding/json"
 	"errors"
+
+	"pengapi/internal/store"
 )
 
 var errModelRequired = errors.New("model is required")
@@ -35,8 +37,15 @@ func (b *requestBody) isStream() bool {
 
 // applyOverrides 把映射侧的强制参数覆盖进请求体；model 字段不受影响，
 // 始终由 bytesFor 在发出前替换为模型实体名。
+// 值为条件规则（{when,set}）时只在该字段当前值命中 when 才改写，否则保留客户端原值。
 func (b *requestBody) applyOverrides(overrides map[string]any) {
 	for k, v := range overrides {
+		if rule := store.ParseOverrideRule(v); rule != nil {
+			if rule.Matches(b.fields[k]) {
+				b.fields[k] = rule.Set
+			}
+			continue
+		}
 		b.fields[k] = v
 	}
 }

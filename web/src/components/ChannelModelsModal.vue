@@ -1,5 +1,5 @@
 <template>
-  <a-modal v-model:open="open" :title="'模型实体：' + state.channel" :footer="null">
+  <a-modal v-model:open="open" :title="'模型实体：' + state.channel" :width="MODAL_WIDTH.md" :footer="null">
     <a-table :scroll="{ x: 'max-content' }" :data-source="state.models" :columns="columns" row-key="name" :pagination="false" size="small">
       <template #bodyCell="{ column, record: m }">
         <template v-if="column.key === 'name'"><span class="mono">{{ m.name }}</span></template>
@@ -12,6 +12,7 @@
 <script setup>
 import { reactive, ref } from 'vue'
 import { channelModels } from '../store'
+import { MODAL_WIDTH } from '../utils'
 
 const open = ref(false)
 const state = reactive({ channel: '', models: [] })

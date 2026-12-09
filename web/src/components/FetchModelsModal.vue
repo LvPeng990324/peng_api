@@ -1,5 +1,5 @@
 <template>
-  <a-modal v-model:open="open" :title="'获取到的上游模型：' + state.channelName" width="860px" :footer="null">
+  <a-modal v-model:open="open" :title="'获取到的上游模型：' + state.channelName" :width="MODAL_WIDTH.xl" :footer="null">
     <a-spin :spinning="state.loading" style="display: block; min-height: 160px">
       <template v-if="state.loaded">
         <p class="dim">勾选要创建为模型实体的上游模型（「可增加」组默认不勾选，请手动勾选需要的模型）。「已有」项已是该渠道的模型实体，仅作展示。</p>
@@ -35,6 +35,7 @@
 import { computed, reactive, ref } from 'vue'
 import { api } from '../api'
 import { guard } from '../store'
+import { MODAL_WIDTH } from '../utils'
 
 const emit = defineEmits(['saved'])
 const open = ref(false)

@@ -2,7 +2,7 @@
   <a-modal
     v-model:open="open"
     :title="'连通性测试：' + state.channel"
-    width="760px"
+    :width="MODAL_WIDTH.lg"
     ok-text="开始测试"
     cancel-text="关闭"
     :confirm-loading="state.loading"
@@ -54,7 +54,7 @@
 import { computed, reactive, ref } from 'vue'
 import { api } from '../api'
 import { guard, store } from '../store'
-import { pretty } from '../utils'
+import { MODAL_WIDTH, pretty } from '../utils'
 
 // 预设的简短测试内容：一条要求简短回答的系统指令 + 一个极短的提问，够验证链路又几乎不花钱。
 const DEFAULT_SYSTEM_PROMPT = '你是一个连通性测试助手，请用一句话简短作答。'

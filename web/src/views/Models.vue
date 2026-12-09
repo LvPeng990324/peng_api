@@ -28,7 +28,7 @@
     </template>
   </a-table>
 
-  <a-modal v-model:open="modelFormOpen" :title="modelForm.id ? '编辑模型' : '新建模型'" :confirm-loading="modelSaving" @ok="saveModel">
+  <a-modal v-model:open="modelFormOpen" :title="modelForm.id ? '编辑模型' : '新建模型'" :width="MODAL_WIDTH.md" :confirm-loading="modelSaving" @ok="saveModel">
     <a-form layout="vertical">
       <a-form-item label="所属渠道">
         <a-select v-model:value="modelForm.channel_id" :disabled="!!modelForm.id">
@@ -62,7 +62,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { Modal } from 'ant-design-vue'
 import { api } from '../api'
 import { ensureLoaded, guard, loadMappings, loadModels, store } from '../store'
-import { fmtTime } from '../utils'
+import { fmtTime, MODAL_WIDTH } from '../utils'
 
 const columns = [
   { title: 'ID', dataIndex: 'id', width: 60 },

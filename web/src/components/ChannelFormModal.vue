@@ -1,5 +1,5 @@
 <template>
-  <a-modal v-model:open="open" :title="form.id ? '编辑渠道' : '新建渠道'" :confirm-loading="saving" @ok="save">
+  <a-modal v-model:open="open" :title="form.id ? '编辑渠道' : '新建渠道'" :width="MODAL_WIDTH.md" :confirm-loading="saving" @ok="save">
     <a-form layout="vertical">
       <a-form-item label="名称"><a-input v-model:value="form.name" /></a-form-item>
       <a-form-item label="上游地址（base_url）">
@@ -28,6 +28,7 @@
 import { computed, reactive, ref } from 'vue'
 import { api } from '../api'
 import { guard, store } from '../store'
+import { MODAL_WIDTH } from '../utils'
 
 const emit = defineEmits(['saved'])
 const open = ref(false)

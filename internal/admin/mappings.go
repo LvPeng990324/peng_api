@@ -19,7 +19,8 @@ type mappingInput struct {
 
 const maxParameterOverrides = 100
 
-// normalizeOverrides 校验并归一化强制覆盖参数：键去空白、不能为空；返回 nil 表示无覆盖
+// normalizeOverrides 校验并归一化强制覆盖参数：键去空白、不能为空；返回 nil 表示无覆盖。
+// 值允许两种形态：普通值（无条件覆盖）或 {"when": X, "set": Y}（条件覆盖）。
 func normalizeOverrides(in map[string]any) (map[string]any, error) {
 	if len(in) == 0 {
 		return nil, nil
@@ -33,9 +34,36 @@ func normalizeOverrides(in map[string]any) (map[string]any, error) {
 		if k == "" {
 			return nil, errors.New("override parameter name is required")
 		}
+		if err := validateOverrideValue(v); err != nil {
+			return nil, err
+		}
 		out[k] = v
 	}
 	return out, nil
+}
+
+// validateOverrideValue 校验单条覆盖值：条件规则的识别复用 store.ParseOverrideRule，
+// 避免「界面以为配了条件规则、实际却按整个对象无条件覆盖」；规则残缺直接报错。
+func validateOverrideValue(v any) error {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return nil
+	}
+	_, hasWhen := m["when"]
+	_, hasSet := m["set"]
+	if !hasWhen && !hasSet {
+		return nil // 普通对象值，不是条件规则
+	}
+	rule := store.ParseOverrideRule(v)
+	if rule == nil {
+		return errors.New("override rule must have exactly {when, set}")
+	}
+	switch rule.When.(type) {
+	case nil, string, float64, bool:
+		return nil
+	}
+	// 对象/数组型 when 无法可靠比较，转发侧一律不命中，配置时就挡掉
+	return errors.New(`override rule "when" must be a string, number, bool or null`)
 }
 
 func (h dataAPI) listMappings(w http.ResponseWriter, r *http.Request) {

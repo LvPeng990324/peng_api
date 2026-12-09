@@ -1,5 +1,5 @@
 <template>
-  <a-modal v-model:open="open" title="编辑 Token" :confirm-loading="saving" @ok="save">
+  <a-modal v-model:open="open" title="编辑 Token" :width="MODAL_WIDTH.sm" :confirm-loading="saving" @ok="save">
     <a-form layout="vertical">
       <a-form-item label="名称">
         <a-input v-model:value="form.name" placeholder="如 cline" @keyup.enter="save" />
@@ -16,6 +16,7 @@ import { reactive, ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { api } from '../api'
 import { guard } from '../store'
+import { MODAL_WIDTH } from '../utils'
 
 const emit = defineEmits(['saved'])
 const open = ref(false)

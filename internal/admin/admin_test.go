@@ -775,6 +775,52 @@ func TestMappingsAPIParameterOverrides(t *testing.T) {
 		t.Errorf("blank override key: %d", resp.StatusCode)
 	}
 
+	// 条件覆盖 {when,set}：合法形态直接通过
+	resp = env.call(t, http.MethodPost, "/api/mappings",
+		`{"name":"cond-ov","model_ids":[`+itoa(mID)+`],"parameter_overrides":{"reasoning_effort":{"when":"none","set":"high"}}}`)
+	v = readJSON(t, resp)
+	if resp.StatusCode != 201 {
+		t.Fatalf("create conditional: %d %v", resp.StatusCode, v)
+	}
+	condID := int64(v["id"].(float64))
+	condRule := v["parameter_overrides"].(map[string]any)["reasoning_effort"].(map[string]any)
+	if condRule["when"] != "none" || condRule["set"] != "high" {
+		t.Errorf("conditional rule not roundtripped: %v", condRule)
+	}
+
+	// 残缺的 {when} 或 {set} → 400，不能当成普通对象值静默放行；when 只接受标量
+	for _, bad := range []string{
+		`{"name":"bad-when","parameter_overrides":{"x":{"when":1}}}`,
+		`{"name":"bad-set","parameter_overrides":{"x":{"set":1}}}`,
+		`{"name":"bad-extra","parameter_overrides":{"x":{"when":1,"set":2,"extra":3}}}`,
+		`{"name":"bad-when-obj","parameter_overrides":{"x":{"when":{"a":1},"set":2}}}`,
+		`{"name":"bad-when-arr","parameter_overrides":{"x":{"when":[1],"set":2}}}`,
+	} {
+		resp = env.call(t, http.MethodPost, "/api/mappings", bad)
+		readJSON(t, resp)
+		if resp.StatusCode != 400 {
+			t.Errorf("malformed rule %s: %d", bad, resp.StatusCode)
+		}
+	}
+
+	// 更新：条件规则随整体替换一并落库
+	resp = env.call(t, http.MethodPut, "/api/mappings/"+itoa(condID),
+		`{"name":"cond-ov","model_ids":[`+itoa(mID)+`],"parameter_overrides":{"reasoning_effort":{"when":"none","set":"medium"}}}`)
+	if resp.StatusCode != 200 {
+		t.Fatalf("update conditional: %d", resp.StatusCode)
+	}
+	readJSON(t, resp)
+	mps, _ := env.st.ListMappings(context.Background())
+	for _, m := range mps {
+		if m.Name != "cond-ov" {
+			continue
+		}
+		rule, ok := m.ParameterOverrides["reasoning_effort"].(map[string]any)
+		if !ok || rule["set"] != "medium" {
+			t.Errorf("updated conditional rule: %+v", m.ParameterOverrides)
+		}
+	}
+
 	// 列表带回覆盖
 	resp = env.call(t, http.MethodGet, "/api/mappings", "")
 	list := readJSON(t, resp)["data"].([]any)
@@ -790,9 +836,15 @@ func TestMappingsAPIParameterOverrides(t *testing.T) {
 		t.Fatalf("update: %d", resp.StatusCode)
 	}
 	readJSON(t, resp)
-	mps, _ := env.st.ListMappings(context.Background())
-	if len(mps[0].ParameterOverrides) != 1 || mps[0].ParameterOverrides["max_tokens"] != float64(1024) {
-		t.Errorf("update overrides: %+v", mps[0].ParameterOverrides)
+	mps, _ = env.st.ListMappings(context.Background())
+	var forced store.Mapping
+	for _, m := range mps {
+		if m.Name == "forced" {
+			forced = m
+		}
+	}
+	if len(forced.ParameterOverrides) != 1 || forced.ParameterOverrides["max_tokens"] != float64(1024) {
+		t.Errorf("update overrides: %+v", forced.ParameterOverrides)
 	}
 	resp = env.call(t, http.MethodPut, "/api/mappings/"+itoa(mpID),
 		`{"name":"forced","model_ids":[`+itoa(mID)+`]}`)

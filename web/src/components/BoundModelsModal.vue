@@ -1,5 +1,5 @@
 <template>
-  <a-modal v-model:open="visible" :title="'绑定模型：' + state.name" :footer="null">
+  <a-modal v-model:open="visible" :title="'绑定模型：' + state.name" :width="MODAL_WIDTH.lg" :footer="null">
     <p class="dim" style="margin: 0 0 10px">
       顺序 = 请求进来后实际尝试顺序：渠道优先级高者优先，同渠道按模型 ID 升序；渠道已禁用的模型不参与调用，排在末尾。
     </p>
@@ -23,6 +23,7 @@
 
 <script setup>
 import { reactive, ref } from 'vue'
+import { MODAL_WIDTH } from '../utils'
 
 const visible = ref(false)
 const state = reactive({ name: '', models: [] })

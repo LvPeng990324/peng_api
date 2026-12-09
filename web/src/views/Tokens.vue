@@ -30,7 +30,7 @@
   <TokenFormModal ref="formModal" @saved="loadTokens" />
 
   <!-- 新 token 弹窗 -->
-  <a-modal v-model:open="createdTokenOpen" title="Token 已创建" :footer="null">
+  <a-modal v-model:open="createdTokenOpen" title="Token 已创建" :width="MODAL_WIDTH.md" :footer="null">
     <p class="err">这是唯一一次完整显示，请立即复制保存：</p>
     <pre class="token-full">{{ createdToken.token }}</pre>
     <div style="margin-top: 14px; display: flex; gap: 10px">
@@ -46,7 +46,7 @@ import { onMounted, reactive, ref } from 'vue'
 import { Modal, message } from 'ant-design-vue'
 import { api } from '../api'
 import { ensureLoaded, guard, loadTokens, store } from '../store'
-import { fmtTime } from '../utils'
+import { fmtTime, MODAL_WIDTH } from '../utils'
 import TokenFormModal from '../components/TokenFormModal.vue'
 
 const columns = [

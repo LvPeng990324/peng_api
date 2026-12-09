@@ -1,5 +1,5 @@
 <template>
-  <a-modal v-model:open="visible" :title="form.id ? '编辑模型映射' : '新建模型映射'" :confirm-loading="saving" @ok="save">
+  <a-modal v-model:open="visible" :title="form.id ? '编辑模型映射' : '新建模型映射'" :width="MODAL_WIDTH.lg" :confirm-loading="saving" @ok="save">
     <a-form layout="vertical">
       <a-form-item label="标准名">
         <a-input v-model:value="form.name" placeholder="对外暴露的标准模型名，如 glm-5.3" />
@@ -11,13 +11,19 @@
         <a-input-number v-model:value="form.max_output_tokens" :min="0" style="width: 100%" />
       </a-form-item>
       <a-form-item label="强制参数覆盖（可选，转发时覆盖下游同名字段）">
-        <div v-for="(row, i) in form.overrides" :key="i" style="display: flex; gap: 8px; margin-bottom: 8px">
-          <a-input v-model:value="row.key" placeholder="参数名，如 temperature" style="width: 42%" />
-          <a-input v-model:value="row.value" placeholder="值，如 1 / true / 字符串" style="flex: 1" />
+        <div v-for="(row, i) in form.overrides" :key="i" class="ov-row">
+          <a-input v-model:value="row.key" placeholder="参数名，如 temperature" class="ov-key" />
+          <a-select v-model:value="row.mode" class="ov-mode" :options="modeOptions" />
+          <template v-if="row.mode === 'cond'">
+            <a-input v-model:value="row.when" placeholder="当值等于" class="ov-val" />
+            <span class="dim ov-arrow">→</span>
+            <a-input v-model:value="row.value" placeholder="覆盖为" class="ov-val" />
+          </template>
+          <a-input v-else v-model:value="row.value" placeholder="值，如 1 / true / 字符串" class="ov-val" />
           <a-button type="text" danger @click="form.overrides.splice(i, 1)">删除</a-button>
         </div>
-        <a-button type="dashed" block @click="form.overrides.push({ key: '', value: '' })">添加参数</a-button>
-        <p class="dim" style="margin-top: 4px">数值与 true/false 会按原类型发送，其余按字符串发送</p>
+        <a-button type="dashed" block @click="form.overrides.push({ key: '', mode: 'always', when: '', value: '' })">添加参数</a-button>
+        <p class="dim" style="margin-top: 4px">「始终覆盖」对所有请求生效；「仅当等于」只在请求值等于指定值时改写，其余原样透传。数值与 true/false 会按原类型发送，其余按字符串发送</p>
       </a-form-item>
       <a-form-item label="绑定模型">
         <div v-for="g in modelGroups" :key="g.channel" style="margin-bottom: 8px">
@@ -38,8 +44,10 @@
 
 <script setup>
 import { computed, reactive, ref } from 'vue'
+import { message } from 'ant-design-vue'
 import { api } from '../api'
 import { guard, store } from '../store'
+import { isCondRule, MODAL_WIDTH } from '../utils'
 
 const emit = defineEmits(['saved'])
 const visible = ref(false)
@@ -48,6 +56,11 @@ const emptyForm = () => ({
   id: null, name: '', context_length: null, max_output_tokens: null, model_ids: [], overrides: [],
 })
 const form = reactive(emptyForm())
+
+const modeOptions = [
+  { value: 'always', label: '始终覆盖' },
+  { value: 'cond', label: '仅当等于' },
+]
 
 const modelGroups = computed(() => {
   const groups = []
@@ -78,6 +91,15 @@ function overrideKeys(m) {
   return Object.keys(m.parameter_overrides || {})
 }
 
+// 后端值 → 表单行：恰好 {when,set} 两键的对象是条件覆盖（与后端 store.ParseOverrideRule 同口径），
+// 其余（含普通对象）都是无条件覆盖
+function overrideRow(key, val) {
+  if (isCondRule(val)) {
+    return { key, mode: 'cond', when: JSON.stringify(val.when) ?? '', value: JSON.stringify(val.set) ?? '' }
+  }
+  return { key, mode: 'always', when: '', value: JSON.stringify(val) ?? '' }
+}
+
 function toggleModelId(id) {
   const i = form.model_ids.indexOf(id)
   if (i === -1) form.model_ids.push(id)
@@ -90,7 +112,7 @@ function show(m) {
       id: m.id, name: m.name,
       context_length: m.context_length, max_output_tokens: m.max_output_tokens,
       model_ids: (m.bound_models || []).map(x => x.id),
-      overrides: overrideKeys(m).map(k => ({ key: k, value: JSON.stringify(m.parameter_overrides[k]) ?? '' })),
+      overrides: overrideKeys(m).map(k => overrideRow(k, m.parameter_overrides[k])),
     })
   } else {
     Object.assign(form, emptyForm())
@@ -105,7 +127,16 @@ async function save() {
       const parameter_overrides = {}
       for (const row of form.overrides) {
         const key = row.key.trim()
-        if (key) parameter_overrides[key] = parseOverrideValue(row.value)
+        if (!key) continue
+        if (row.mode === 'cond') {
+          if (row.when.trim() === '' || row.value.trim() === '') {
+            message.warning(`参数「${key}」的条件覆盖需同时填写「当值等于」与「覆盖为」`)
+            return
+          }
+          parameter_overrides[key] = { when: parseOverrideValue(row.when), set: parseOverrideValue(row.value) }
+        } else {
+          parameter_overrides[key] = parseOverrideValue(row.value)
+        }
       }
       const body = {
         name: form.name,
@@ -126,3 +157,12 @@ async function save() {
 
 defineExpose({ show })
 </script>
+
+<style scoped>
+/* 用 flex-basis + min-width 保证每个输入框都留得下 placeholder；空间不够时整行换行而不是压扁输入框 */
+.ov-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
+.ov-key { flex: 1 1 200px; min-width: 160px; }
+.ov-mode { flex: 0 0 108px; }
+.ov-val { flex: 1 1 110px; min-width: 96px; }
+.ov-arrow { flex: none; }
+</style>

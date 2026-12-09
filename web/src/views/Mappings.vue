@@ -11,8 +11,8 @@
       <template v-else-if="column.key === 'context_length'">{{ m.context_length ?? '-' }}</template>
       <template v-else-if="column.key === 'max_output_tokens'">{{ m.max_output_tokens ?? '-' }}</template>
       <template v-else-if="column.key === 'overrides'">
-        <span v-if="overrideKeys(m).length" :title="overrideKeys(m).map(k => k + '=' + JSON.stringify(m.parameter_overrides[k])).join('\n')">
-          {{ overrideKeys(m).join(', ') }}
+        <span v-if="overrideSummary(m).length" :title="overrideSummary(m).join('\n')">
+          {{ overrideSummary(m).join(', ') }}
         </span>
         <span v-else class="dim">-</span>
       </template>
@@ -40,6 +40,7 @@ import { api } from '../api'
 import { ensureLoaded, guard, loadMappings, loadModels, store } from '../store'
 import MappingFormModal from '../components/MappingFormModal.vue'
 import BoundModelsModal from '../components/BoundModelsModal.vue'
+import { isCondRule } from '../utils'
 
 const columns = [
   { title: 'ID', dataIndex: 'id', width: 60 },
@@ -54,8 +55,16 @@ const columns = [
 const formModal = ref(null)
 const boundModal = ref(null)
 
-function overrideKeys(m) {
-  return Object.keys(m.parameter_overrides || {})
+// 每条覆盖的简短描述：无条件显示 k=v，条件显示 k=v→w（请求值等于 v 时才改为 w）
+function overrideSummary(m) {
+  const ov = m.parameter_overrides || {}
+  return Object.keys(ov).map(k => {
+    const v = ov[k]
+    if (isCondRule(v)) {
+      return `${k}=${JSON.stringify(v.when)}→${JSON.stringify(v.set)}`
+    }
+    return `${k}=${JSON.stringify(v)}`
+  })
 }
 
 async function reload() {

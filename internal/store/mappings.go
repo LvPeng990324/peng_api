@@ -16,9 +16,54 @@ type BoundModel struct {
 	ChannelEnabled  bool   `json:"channel_enabled"`
 }
 
+// OverrideRule 是条件覆盖在请求体里的判定逻辑：请求体同名字段的值「等于 When」时，才改写为 Set。
+// 配置经 JSON 入库，转发时拿到的是 map[string]any{"when": X, "set": Y}，由 ParseOverrideRule 识别。
+type OverrideRule struct {
+	When any
+	Set  any
+}
+
+// ParseOverrideRule 识别条件覆盖形态：map 且恰好只含 when/set 两个键时返回规则，否则返回 nil。
+func ParseOverrideRule(v any) *OverrideRule {
+	m, ok := v.(map[string]any)
+	if !ok || len(m) != 2 {
+		return nil
+	}
+	when, hasWhen := m["when"]
+	set, hasSet := m["set"]
+	if !hasWhen || !hasSet {
+		return nil
+	}
+	return &OverrideRule{When: when, Set: set}
+}
+
+// Matches 判断请求值是否命中规则：只比较标量（string/number/bool/null）。
+// When 是对象或数组时一律不命中——interface 比较在动态类型不可比较时会 panic，
+// 而这条路径在请求转发中，绝不能 panic。
+func (r *OverrideRule) Matches(cur any) bool {
+	w := r.When
+	if w == nil {
+		return cur == nil
+	}
+	switch want := w.(type) {
+	case string:
+		got, ok := cur.(string)
+		return ok && got == want
+	case float64:
+		got, ok := cur.(float64)
+		return ok && got == want
+	case bool:
+		got, ok := cur.(bool)
+		return ok && got == want
+	}
+	return false
+}
+
 // Mapping 模型映射（标准名）：请求入口，携带上下文参数，须绑定 ≥1 个模型实体才可被请求到。
 // 请求按 name 大小写敏感精确匹配。
-// ParameterOverrides 是强制覆盖的上游请求参数（如 temperature 固定为 1），转发时覆盖客户端同名字段。
+// ParameterOverrides 是映射侧的强制覆盖配置，键是请求体字段名：
+//   - 普通值（string/number/bool/object）→ 无条件覆盖
+//   - {"when": X, "set": Y}            → 条件覆盖，请求值 == X 时才改写为 Y
 type Mapping struct {
 	ID                 int64          `json:"id"`
 	Name               string         `json:"name"`

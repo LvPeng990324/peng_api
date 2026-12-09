@@ -1,5 +1,5 @@
 <template>
-  <a-modal v-model:open="visible" width="860px" :footer="null">
+  <a-modal v-model:open="visible" :width="MODAL_WIDTH.xl" :footer="null">
     <template #title>
       请求详情 <span class="dim mono">{{ state.data?.request_id }}</span>
     </template>
@@ -47,7 +47,7 @@ import { computed, reactive, ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { api } from '../api'
 import { guard } from '../store'
-import { fmtDur, fmtTime, fmtTokens, liveOutput, pretty, requestText, sseText, statusLabel, statusTextColor, tokSpeed } from '../utils'
+import { fmtDur, fmtTime, fmtTokens, liveOutput, MODAL_WIDTH, pretty, requestText, sseText, statusLabel, statusTextColor, tokSpeed } from '../utils'
 
 const visible = ref(false)
 const state = reactive({ data: null, attempts: [], sel: null, viewRaw: false, viewReqRaw: false, loading: false })

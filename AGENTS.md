@@ -36,7 +36,7 @@
 - **旧库迁移**：检测到 `model_aliases` 时 DROP 重建 `models/model_aliases/channel_models/channels`，保留 tokens/request_logs；新增列要同时改 `schema` DDL 与 `addedColumns` 静态表（由 `TestAddedColumnsMatchSchema` 强制校验一致），再经 `ensureColumn` 幂等补齐
 - **数据模型是三级结构**：`channels 1─n models(模型实体) n─n model_mappings(标准名)`；渠道只与模型实体关联，标准名只与模型实体关联；context_length/max_output_tokens/parameter_overrides 参数放在标准名侧
 - **绑定关系可双向编辑**：映射页 `PUT /api/mappings/{id}` 的 `model_ids` 按标准名维度全量替换；模型页 `PUT /api/models/{id}` 的 `mapping_ids`（`*[]int64`，nil=不动绑定、非 nil 含空数组=全量替换）按模型维度全量替换，`GET /api/models` 返回 `mapping_ids` 供回显。改名与绑定替换在同一事务内，失败整体回滚（无效 id 返回 400、模型不存在返回 404）。`POST /api/models` 创建是幂等的（重名返回已有实体），**不接受** `mapping_ids`，避免误改已有模型的绑定
-- **强制参数覆盖**：`model_mappings.parameter_overrides`（JSON 文本列，旧库 ensureColumn 补列）存标准名侧强制覆盖参数（如 temperature 固定为 1）；转发时覆盖客户端同名字段，对所有降级候选生效，model 字段除外（始终被替换）
+- **强制参数覆盖**：`model_mappings.parameter_overrides`（JSON 文本列，旧库 ensureColumn 补列）存标准名侧覆盖规则，键是请求体字段名，值有两种形态：**普通值**（如 `temperature: 1`）→ 无条件覆盖；**`{"when": X, "set": Y}`** → 条件覆盖，仅当请求体同名字段的值等于 `X` 时才改写为 `Y`，否则客户端原值透传（字段未出现时同样不覆盖；典型用法：`reasoning_effort: {"when":"none","set":"high"}`，glm-5.4 不接受 none）。转发时对所有降级候选生效，model 字段除外（始终被替换）。识别逻辑在 `store.ParseOverrideRule`（单返回值；map 恰好只含 when/set 两键才算规则），`admin.validateOverrideValue` 复用它判定残缺形态（只有 `{when}`/只有 `{set}`/多键直接 400，不静默当普通对象覆盖）。**`when` 只接受标量**（string/number/bool/null）：配置侧非标量直接 400，转发侧 `OverrideRule.Matches` 也只比较标量、其余一律不命中——interface 比较遇到同类型不可比较值（map/slice）会 panic，而这条路径在请求转发中；数值比较统一按 float64（JSON 解码口径）。前端 `MappingFormModal.vue` 每行有「始终覆盖 / 仅当等于」模式切换，列表页 `overrideSummary` 把条件规则显示为 `k="none"→"high"`，两处判定共用 `utils.isCondRule`（与后端同为「恰好两键」口径）
 - **渠道协议与额度类型分离**：`channels.type` 是转发协议，保存渠道时用 `Registry.Has` 校验，未知协议直接 400，不推迟到转发时才降级成 503；`channels.quota_type` 是额度查询类型（由 `admin/quotaSources` 注册，当前 openrouter/kimi/deepseek/new-api/zhipu）。额度通过 `GET /api/channels/{id}/quota` 实时查询，不落库；可用类型经 `GET /api/quota-types` 下发给前端下拉；实现见 `internal/admin/quotas.go`
 - **额度令牌与转发密钥分离**：`channels.quota_token` 只给额度接口鉴权用（当前仅 new-api 需要，令牌形如 `nap_xxx`），与转发用的 `api_key` 互不影响；`quotaSources` 里 `requiresToken` 的类型保存渠道时必须带令牌（`validateQuotaConfig` 直接 400），前端 `ChannelFormModal` 也据 `/api/quota-types` 的 `requires_token` 决定是否显示「访问令牌」输入框
 - **new-api 额度地址跟着渠道走**：new-api 是自建网关，无法写死域名，`quotaSources["new-api"].urlFrom` 取渠道 `base_url` 的 `scheme://host` 拼 `/api/subscription/self`（base_url 带 `/v1` 前缀也能正确推导）；返回里按 `subscriptions[].subscription.status == "active"` 汇总 `amount_used`/`amount_total`（重置时间不展示，字段不解析）
@@ -48,6 +48,7 @@
 - **模型页标记不可用模型**：`Model.channel_enabled` 由 `ListModels`/`ModelsOfChannel`/`GetModel` JOIN `channels.enabled` 带出（不落库），`Models.vue` 对 `false` 行加 `model-row-off` 类，整行文字加删除线并压暗（操作列除外）
 - **渠道页排序**：`selectors.js` 的 `sortedChannels` 按「启用在前、已停用沉底 → 优先级 DESC → id ASC」排序，停用的渠道始终排在列表最下面
 - **列表禁用行统一划线**：渠道页与模型页对被禁用/停用的行都用同一种视觉——`customRow` 给行加类（`ch-row-off` / `model-row-off`），scoped `:deep()` 对 `td` 加 `line-through` + `#94a3b8`，状态列（`className: 'col-status'`的状态标签）与操作列用 `:not()` 排除，别把删除线画到 tag 和按钮上
+- **弹窗宽度统一走 `utils.js` 的 `MODAL_WIDTH`**：`sm/md/lg/xl` 四档，值是 CSS `min(上限px, 92~94vw)`，宽屏按内容量给足、窄屏自动收窄，不需要监听 resize（antd 的 `width` 接受字符串并直接作为内联样式）。新增弹窗按内容选档：字段极少的 `sm`、常规表单/两列表格 `md`、多列排布的表单与多列表格 `lg`、长列表与请求详情 `xl`；不要再写死 `width="860px"`
 - **`GET /v1/models`**：只返回至少绑定一个可用模型实体的标准名，OpenAI 格式附带标准名侧参数（NULL 省略）
 - **发往上游的 model 字段总是被替换**为模型实体的 name（上游真实模型名）
 - **上游 4xx（除 429）不重试**，原样透传；5xx/429/网络错误/超时才降级到下一模型
@@ -83,7 +84,7 @@
 - **配置/启动期 fail-fast**：`envOrInt` 非法数值返回 error；`web/index.html` 缺失 panic；`rand.Read` 错误上抛；`channelInput.validate` 用 `Registry.Has` 挡住未知协议
 - **重试循环职责分离**：`dispatch` 只被 `run` / `tryCandidate` 看见；辅助函数（`transportFailure` / `writeSuccess` / `httpFailure`）返回 `attemptResult{done, failure}`，不接触全知上下文；`finishStream` 只回填 entry；`tryCandidate` 在 `p.Chat` 之前 `BeginAttempt` 登记内存行，defer 里 `finishLog` 一次落库并释放（流式与非流式同一条路径）
 - **协议层不认识 DB 实体**：`Provider` 只收 `Endpoint{BaseURL, APIKey}`，`Chat/ListModels` 返回 `(Result, error)`，2xx 走 `Result.OK()`；`Chat` 拆成 `chatNonStream` / `chatStream` 两条路径
-- **请求体只解析一次且 stream 单一真相源**：`requestBody` 只存 `model` 与 `fields`，`isStream()` 从 fields 读；`applyOverrides` 改 map、`bytesFor` 只替换 model，保证上游 body 与 provider 的 Stream 开关一致
+- **请求体只解析一次且 stream 单一真相源**：`requestBody` 只存 `model` 与 `fields`，`isStream()` 从 fields 读；`applyOverrides` 改 map（条件规则命中 when 才改写，否则跳过）、`bytesFor` 只替换 model，保证上游 body 与 provider 的 Stream 开关一致
 - **store 单一列清单**：`logColumns` 派生 INSERT / SELECT / Scan 目标（`logValues` / `logTargets`），`schema_test.go` 校验对齐；补列用静态 `addedColumns` 表 + 一致性测试，不在生产代码里解析 DDL；`replaceBindings` 双向复用；`CreateMapping` / `UpdateMapping` 收 `MappingInput` 配置对象（调用点只写非零字段）；`LogEntry.LiveKey` / `LiveCompletionTokens` 是只读虚拟字段，不参与 `logColumns`、不落库
 - **转发候选是精简视图**：`Candidate` 用 `ChannelRef`（ID/Name/Type/BaseURL/APIKey），不带仅测试需要的字段；`/v1/models` 用 `PublicModel`
 - **admin 按依赖差异分组**：`Handler` 只是组合根，只拆 `authAPI`（session）/ `dataAPI`（纯 CRUD）/ `channelAPI`（+ providers）/ `quotaAPI`（+ quotaService）四类，共用一个 `storeAPI`；`storeAPI.loadChannel` 返回 `(渠道, bool)`；分页归一化只在 `LogFilter.Normalize`
