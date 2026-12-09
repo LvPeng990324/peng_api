@@ -1,7 +1,7 @@
 <template>
 <div class="page-card">
   <div class="page-bar">
-    <span class="dim">按优先级排序（大在前）</span>
+    <span class="dim">已停用的渠道排在最后；其余按优先级排序（大在前）</span>
     <a-button type="primary" @click="formModal.show(null)">新建渠道</a-button>
   </div>
 
