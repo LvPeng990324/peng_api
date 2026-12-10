@@ -14,6 +14,7 @@ type BoundModel struct {
 	ChannelName     string `json:"channel_name"`
 	ChannelPriority int    `json:"channel_priority"`
 	ChannelEnabled  bool   `json:"channel_enabled"`
+	DisabledUntil   int64  `json:"disabled_until"` // 临时禁用过期时间（unix 秒），0 表示未禁用
 }
 
 // OverrideRule 是条件覆盖在请求体里的判定逻辑：请求体同名字段的值「等于 When」时，才改写为 Set。
@@ -84,7 +85,7 @@ type PublicModel struct {
 	CreatedAt       time.Time
 }
 
-// encodeOverrides 序列化为 JSON 文本入库；空映射存''（扫描侧归一为 nil）
+// encodeOverrides 序列化为 JSON 文本入库；空映射存”（扫描侧归一为 nil）
 func encodeOverrides(overrides map[string]any) (string, error) {
 	if len(overrides) == 0 {
 		return "", nil
@@ -215,17 +216,18 @@ func (s *Store) ListMappings(ctx context.Context) ([]Mapping, error) {
 }
 
 // boundModelsOf 返回管理端展示用的绑定列表，顺序与 SelectModels 的真实调用顺序对齐：
-// 启用渠道按优先级 DESC、模型 id ASC，禁用渠道的模型排在末尾。
-// 注意：这里不能过滤禁用渠道——编辑映射时 model_ids 由该列表生成并整体替换，
-// 过滤会导致用户在编辑页保存时误删禁用渠道下的绑定。
+// 启用渠道里未临时禁用者按优先级 DESC、模型 id ASC，临时禁用的模型沉到启用渠道段的末尾，
+// 禁用渠道的模型仍排在最末尾。
+// 注意：这里不能过滤禁用渠道或临时禁用的模型——编辑映射时 model_ids 由该列表生成并整体替换，
+// 过滤会导致用户在编辑页保存时误删绑定。
 func (s *Store) boundModelsOf(ctx context.Context, mappingID int64) ([]BoundModel, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT m.id, m.name, c.name, c.priority, c.enabled
+		SELECT m.id, m.name, c.name, c.priority, c.enabled, m.disabled_until
 		FROM model_mapping_models mm
 		JOIN models m ON m.id = mm.model_id
 		JOIN channels c ON c.id = m.channel_id
 		WHERE mm.mapping_id=?
-		ORDER BY c.enabled DESC, c.priority DESC, m.id ASC`, mappingID)
+		ORDER BY c.enabled DESC, (m.disabled_until > ?) ASC, c.priority DESC, m.id ASC`, mappingID, nowUnix())
 	if err != nil {
 		return nil, err
 	}
@@ -233,7 +235,7 @@ func (s *Store) boundModelsOf(ctx context.Context, mappingID int64) ([]BoundMode
 	out := []BoundModel{}
 	for rows.Next() {
 		var b BoundModel
-		if err := rows.Scan(&b.ID, &b.Name, &b.ChannelName, &b.ChannelPriority, &b.ChannelEnabled); err != nil {
+		if err := rows.Scan(&b.ID, &b.Name, &b.ChannelName, &b.ChannelPriority, &b.ChannelEnabled, &b.DisabledUntil); err != nil {
 			return nil, err
 		}
 		out = append(out, b)
@@ -263,7 +265,7 @@ func (s *Store) ResolveMapping(ctx context.Context, name string) (*Mapping, erro
 	return &m, nil
 }
 
-// ListMappingsWithEnabledModels 至少绑定了一个「启用渠道下模型实体」的映射，供 /v1/models
+// ListMappingsWithEnabledModels 至少绑定了一个「启用渠道下、未临时禁用」模型实体的映射，供 /v1/models
 func (s *Store) ListMappingsWithEnabledModels(ctx context.Context) ([]PublicModel, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT DISTINCT mp.id, mp.name, mp.context_length, mp.max_output_tokens, mp.created_at
@@ -271,8 +273,8 @@ func (s *Store) ListMappingsWithEnabledModels(ctx context.Context) ([]PublicMode
 		JOIN model_mapping_models mm ON mm.mapping_id = mp.id
 		JOIN models m ON m.id = mm.model_id
 		JOIN channels c ON c.id = m.channel_id
-		WHERE c.enabled = 1
-		ORDER BY mp.name`)
+		WHERE c.enabled = 1 AND m.disabled_until <= ?
+		ORDER BY mp.name`, nowUnix())
 	if err != nil {
 		return nil, err
 	}

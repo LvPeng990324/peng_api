@@ -21,6 +21,7 @@ go build -o peng_api .
 | -request-timeout | 300 | 非流式上游整体超时（秒） |
 | -connect-timeout | 10 | 上游连接超时（秒） |
 | -stream-first-byte-timeout | 60 | 流式首字节超时（秒） |
+| -auto-disable-seconds | 600 | 上游失败后临时禁用该模型的时长（秒，0 = 关闭） |
 
 ## 快速上手
 
@@ -36,5 +37,6 @@ go build -o peng_api .
 - 客户端只需用 OpenAI 格式请求 /v1/chat/completions；模型名与标准名大小写敏感精确匹配
 - 同一标准名绑定的多个模型按渠道优先级从大到小尝试；网络错误/超时/5xx/429 自动降级下一模型；4xx 原样透传（请求本身的问题）
 - 渠道只能手动启停；禁用后其下模型实体不再参与分发，/v1/models 也不再展示相关标准名
+- 模型可临时禁用：上游失败（5xx/429/网络错误/超时）会自动禁用该模型 PENG_AUTO_DISABLE_SECONDS 秒（默认 600），也可在「模型」页编辑时手动设置禁用时长；期内不会被命中，到期自动恢复，模型页/绑定模型弹窗里以红字划线标注
 - 流式（SSE）请求逐行透传，日志里存拼接后的完整响应
 - GET /v1/models 返回带 context_length 的模型列表（Kimi 风格扩展字段）

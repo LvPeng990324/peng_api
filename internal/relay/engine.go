@@ -44,6 +44,30 @@ func (e *Engine) progressReporter(key string) func(int) {
 	return func(n int) { e.store.SetAttemptProgress(key, n) }
 }
 
+// disableCandidate 把这次失败的模型实体临时禁用一段时间（默认 10 分钟，由 PENG_AUTO_DISABLE_SECONDS 配置）。
+// 只在「会触发降级」的失败上调用：429/5xx/网络错误/超时说明上游这个模型当前不可用；
+// 其余 4xx 是请求本身的问题（参数、鉴权），禁用模型既治不了病也会误伤，故不调用。
+// 禁用只写 disabled_until，到期自动恢复，没有额外的状态列。
+func (e *Engine) disableCandidate(cand store.Candidate) {
+	if e.autoDisable <= 0 || cand.ModelID == 0 {
+		return
+	}
+	until := time.Now().UTC().Add(e.autoDisable).Unix()
+	ctx, cancel := detachedCtx() // 客户端可能已断开，禁用仍然要生效
+	defer cancel()
+	if err := e.store.SetModelDisabled(ctx, cand.ModelID, until); err != nil {
+		log.Printf("auto disable model %d: %v", cand.ModelID, err)
+	}
+}
+
+// failover 收口一次「会降级到下一模型」的失败：失败原因仍在 run 里汇总，这里额外临时禁用该模型实体。
+func (e *Engine) failover(cand store.Candidate, res attemptResult) attemptResult {
+	if res.failure != "" {
+		e.disableCandidate(cand)
+	}
+	return res
+}
+
 // dispatch 收集一次客户端请求在整轮重试里不变的信息。
 // 只有 run / tryCandidate 能看到它，辅助函数通过 attemptResult 返回结论。
 type dispatch struct {
@@ -111,7 +135,7 @@ func (e *Engine) tryCandidate(d *dispatch, attempt int, cand store.Candidate) at
 	entry.LatencyMS = time.Since(start).Milliseconds()
 
 	if err != nil {
-		return transportFailure(d.r.Context(), &entry, cand, err)
+		return e.failover(cand, transportFailure(d.r.Context(), &entry, cand, err))
 	}
 	entry.HTTPStatus = &res.HTTPStatus
 	if res.OK() {
@@ -124,7 +148,7 @@ func (e *Engine) tryCandidate(d *dispatch, attempt int, cand store.Candidate) at
 		writeSuccess(d.w, &entry, res)
 		return attemptResult{done: true}
 	}
-	return httpFailure(d.w, &entry, cand, res)
+	return e.failover(cand, httpFailure(d.w, &entry, cand, res))
 }
 
 func transportFailure(ctx context.Context, entry *store.LogEntry, cand store.Candidate, err error) attemptResult {

@@ -17,6 +17,7 @@ type Config struct {
 	RequestTimeout         time.Duration
 	ConnectTimeout         time.Duration
 	StreamFirstByteTimeout time.Duration
+	AutoDisable            time.Duration // 上游失败后临时禁用该模型的时长，0 表示关闭
 }
 
 // Parse 解析配置，优先级：命令行 flag > 环境变量 > .env 文件 > 内置默认值。
@@ -34,6 +35,7 @@ func Parse(args []string) (Config, error) {
 		reqTimeout  = fs.Int("request-timeout", 0, "non-stream upstream timeout in seconds (or PENG_REQUEST_TIMEOUT, default 300)")
 		connTimeout = fs.Int("connect-timeout", 0, "upstream connect timeout in seconds (or PENG_CONNECT_TIMEOUT, default 10)")
 		firstByte   = fs.Int("stream-first-byte-timeout", 0, "stream first-byte timeout in seconds (or PENG_STREAM_FIRST_BYTE_TIMEOUT, default 60)")
+		autoDisable = fs.Int("auto-disable-seconds", 0, "temporarily disable a model for N seconds after a failed attempt (or PENG_AUTO_DISABLE_SECONDS, default 600, 0 = off)")
 	)
 	if err := fs.Parse(args); err != nil {
 		return Config{}, err
@@ -68,6 +70,7 @@ func Parse(args []string) (Config, error) {
 		{"PENG_REQUEST_TIMEOUT", 300, *reqTimeout, func(v int) { cfg.RequestTimeout = seconds(v) }},
 		{"PENG_CONNECT_TIMEOUT", 10, *connTimeout, func(v int) { cfg.ConnectTimeout = seconds(v) }},
 		{"PENG_STREAM_FIRST_BYTE_TIMEOUT", 60, *firstByte, func(v int) { cfg.StreamFirstByteTimeout = seconds(v) }},
+		{"PENG_AUTO_DISABLE_SECONDS", 600, *autoDisable, func(v int) { cfg.AutoDisable = seconds(v) }},
 	} {
 		v, err := envOrInt(item.key, item.def)
 		if err != nil {

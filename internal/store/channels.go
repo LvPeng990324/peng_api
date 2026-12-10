@@ -35,6 +35,7 @@ type ChannelRef struct {
 // Candidate 一次上游尝试：渠道 + 该渠道下命中的模型实体名
 type Candidate struct {
 	Channel   ChannelRef
+	ModelID   int64 // 模型实体 id，用于失败后按实体临时禁用
 	ModelName string
 }
 
@@ -111,15 +112,17 @@ func (s *Store) SetChannelEnabled(ctx context.Context, id int64, enabled bool) e
 	return err
 }
 
-// SelectModels 展开映射绑定的模型实体：仅启用渠道，按渠道优先级 DESC、模型 id ASC 排序
+// SelectModels 展开映射绑定的模型实体：仅启用渠道、且不在临时禁用期内，
+// 按渠道优先级 DESC、模型 id ASC 排序。临时禁用只看 disabled_until 是否已过期，
+// 没有额外的状态列，过期即自动恢复可命中。
 func (s *Store) SelectModels(ctx context.Context, mappingID int64) ([]Candidate, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT c.id, c.name, c.type, c.base_url, c.api_key, m.name
+		SELECT c.id, c.name, c.type, c.base_url, c.api_key, m.id, m.name
 		FROM model_mapping_models mm
 		JOIN models m ON m.id = mm.model_id
 		JOIN channels c ON c.id = m.channel_id
-		WHERE mm.mapping_id=? AND c.enabled=1
-		ORDER BY c.priority DESC, m.id ASC`, mappingID)
+		WHERE mm.mapping_id=? AND c.enabled=1 AND m.disabled_until <= ?
+		ORDER BY c.priority DESC, m.id ASC`, mappingID, nowUnix())
 	if err != nil {
 		return nil, err
 	}
@@ -128,7 +131,7 @@ func (s *Store) SelectModels(ctx context.Context, mappingID int64) ([]Candidate,
 	for rows.Next() {
 		var c Candidate
 		if err := rows.Scan(&c.Channel.ID, &c.Channel.Name, &c.Channel.Type, &c.Channel.BaseURL,
-			&c.Channel.APIKey, &c.ModelName); err != nil {
+			&c.Channel.APIKey, &c.ModelID, &c.ModelName); err != nil {
 			return nil, err
 		}
 		out = append(out, c)

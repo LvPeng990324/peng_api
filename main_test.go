@@ -38,7 +38,7 @@ func TestEndToEnd(t *testing.T) {
 		StreamFirstByteTimeout: 2 * time.Second,
 	}
 	reg := provider.NewRegistry(provider.NewOpenAI(&http.Client{}, cfg.RequestTimeout, cfg.StreamFirstByteTimeout))
-	engine := relay.NewEngine(st, reg)
+	engine := relay.NewEngine(st, reg, cfg.AutoDisable)
 	sessions := auth.NewSessionStore(time.Hour)
 	adminH := admin.New(st, sessions, cfg.AdminPassword, reg)
 

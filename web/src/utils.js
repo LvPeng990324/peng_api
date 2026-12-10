@@ -92,6 +92,12 @@ export function requestText(s) {
   return head + '\n\n' + blocks.join('\n\n')
 }
 
+// 临时禁用：后端只存过期时间戳（unix 秒，0 表示未禁用），是否为禁用期一律按时间推导，
+// 没有额外的状态字段；判断口径与后端 SelectModels 的 disabled_until <= now 一致。
+export function tempDisabled(row, now = Date.now()) {
+  return ((row && row.disabled_until) || 0) * 1000 > now
+}
+
 // ---- 日志展示格式化：列表与详情共用同一套实现 ----
 
 export function fmtDur(ms) {

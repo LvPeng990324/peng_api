@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS models (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   channel_id INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
   name TEXT NOT NULL,
+  disabled_until INTEGER NOT NULL DEFAULT 0,
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
   UNIQUE(channel_id, name)
 );
@@ -86,6 +87,7 @@ var addedColumns = []struct{ table, column, ddl string }{
 	{"channels", "quota_type", "TEXT NOT NULL DEFAULT ''"},
 	{"channels", "quota_token", "TEXT NOT NULL DEFAULT ''"},
 	{"channels", "remark", "TEXT NOT NULL DEFAULT ''"},
+	{"models", "disabled_until", "INTEGER NOT NULL DEFAULT 0"},
 	{"request_logs", "prompt_cache_hit_tokens", "INTEGER"},
 	{"request_logs", "agent", "TEXT NOT NULL DEFAULT ''"},
 	{"request_logs", "first_byte_ms", "INTEGER NOT NULL DEFAULT 0"},

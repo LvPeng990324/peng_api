@@ -97,7 +97,7 @@ func main() {
 	providers := provider.NewRegistry(
 		provider.NewOpenAI(upstreamClient, cfg.RequestTimeout, cfg.StreamFirstByteTimeout),
 	)
-	engine := relay.NewEngine(st, providers)
+	engine := relay.NewEngine(st, providers, cfg.AutoDisable)
 	sessions := auth.NewSessionStore(sessionTTL)
 	adminH := admin.New(st, sessions, cfg.AdminPassword, providers)
 

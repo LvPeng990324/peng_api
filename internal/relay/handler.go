@@ -3,6 +3,7 @@ package relay
 import (
 	"io"
 	"net/http"
+	"time"
 
 	"pengapi/internal/auth"
 	"pengapi/internal/httpx"
@@ -11,12 +12,13 @@ import (
 )
 
 type Engine struct {
-	store     *store.Store
-	providers *provider.Registry
+	store       *store.Store
+	providers   *provider.Registry
+	autoDisable time.Duration // 上游失败后临时禁用该模型的时长，<=0 表示不自动禁用
 }
 
-func NewEngine(st *store.Store, reg *provider.Registry) *Engine {
-	return &Engine{store: st, providers: reg}
+func NewEngine(st *store.Store, reg *provider.Registry, autoDisable time.Duration) *Engine {
+	return &Engine{store: st, providers: reg, autoDisable: autoDisable}
 }
 
 func (e *Engine) ChatCompletions(w http.ResponseWriter, r *http.Request) {

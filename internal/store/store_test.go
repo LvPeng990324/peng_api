@@ -377,7 +377,7 @@ func TestModelCRUD(t *testing.T) {
 	}
 
 	// 改名
-	if err := s.UpdateModel(ctx, m.ID, "glm-5.3", nil); err != nil {
+	if err := s.UpdateModel(ctx, m.ID, ModelUpdate{Name: "glm-5.3"}); err != nil {
 		t.Fatalf("UpdateModel: %v", err)
 	}
 	got2, _ := s.GetModel(ctx, m.ID)
@@ -507,7 +507,7 @@ func TestUpdateModelMappings(t *testing.T) {
 	mpB, _ := s.CreateMapping(ctx, MappingInput{Name: "claude-sonnet"})
 
 	// 只改名、mappingIDs=nil → 绑定不动
-	if err := s.UpdateModel(ctx, m.ID, "glm-free-v2", nil); err != nil {
+	if err := s.UpdateModel(ctx, m.ID, ModelUpdate{Name: "glm-free-v2"}); err != nil {
 		t.Fatalf("rename: %v", err)
 	}
 	got, _ := s.GetModel(ctx, m.ID)
@@ -517,7 +517,7 @@ func TestUpdateModelMappings(t *testing.T) {
 
 	// 全量替换（重复 id 去重），列表与详情都要带上 id + 名字
 	ids := []int64{mpB.ID, mpA.ID, mpB.ID}
-	if err := s.UpdateModel(ctx, m.ID, "glm-free-v2", &ids); err != nil {
+	if err := s.UpdateModel(ctx, m.ID, ModelUpdate{Name: "glm-free-v2", MappingIDs: &ids}); err != nil {
 		t.Fatalf("replace bindings: %v", err)
 	}
 	got, _ = s.GetModel(ctx, m.ID)
@@ -533,7 +533,7 @@ func TestUpdateModelMappings(t *testing.T) {
 
 	// 无效 mapping_id → 外键报错，改名与绑定都必须回滚
 	bad := []int64{9999}
-	if err := s.UpdateModel(ctx, m.ID, "SHOULD-NOT-APPLY", &bad); err == nil {
+	if err := s.UpdateModel(ctx, m.ID, ModelUpdate{Name: "SHOULD-NOT-APPLY", MappingIDs: &bad}); err == nil {
 		t.Fatal("invalid mapping_id must fail")
 	}
 	got, _ = s.GetModel(ctx, m.ID)
@@ -543,7 +543,7 @@ func TestUpdateModelMappings(t *testing.T) {
 
 	// 空数组 → 清空绑定，映射页视角同步
 	empty := []int64{}
-	if err := s.UpdateModel(ctx, m.ID, "glm-free-v2", &empty); err != nil {
+	if err := s.UpdateModel(ctx, m.ID, ModelUpdate{Name: "glm-free-v2", MappingIDs: &empty}); err != nil {
 		t.Fatalf("clear: %v", err)
 	}
 	got, _ = s.GetModel(ctx, m.ID)
@@ -556,7 +556,7 @@ func TestUpdateModelMappings(t *testing.T) {
 	}
 
 	// 模型不存在 → ErrNotFound
-	if err := s.UpdateModel(ctx, 9999, "x", &empty); !errors.Is(err, ErrNotFound) {
+	if err := s.UpdateModel(ctx, 9999, ModelUpdate{Name: "x", MappingIDs: &empty}); !errors.Is(err, ErrNotFound) {
 		t.Errorf("missing model should return ErrNotFound, got %v", err)
 	}
 }
@@ -665,6 +665,65 @@ func TestListMappingsWithEnabledModels(t *testing.T) {
 }
 
 func ptrI64(v int64) *int64 { return &v }
+
+// 临时禁用只靠 disabled_until 判断：期内不可命中、绑定列表保留但沉到末尾，过期自动恢复。
+func TestTempDisabledModel(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+
+	high, _ := s.CreateChannel(ctx, Channel{Name: "high", Type: "openai", BaseURL: "http://high", APIKey: "k", Priority: 10})
+	low, _ := s.CreateChannel(ctx, Channel{Name: "low", Type: "openai", BaseURL: "http://low", APIKey: "k", Priority: 1})
+	mHigh, _ := s.CreateModel(ctx, high.ID, "glm-high")
+	mLow, _ := s.CreateModel(ctx, low.ID, "glm-low")
+	mp, err := s.CreateMapping(ctx, MappingInput{Name: "glm-5.3", ModelIDs: []int64{mHigh.ID, mLow.ID}})
+	if err != nil {
+		t.Fatalf("CreateMapping: %v", err)
+	}
+
+	until := time.Now().UTC().Add(10 * time.Minute).Unix()
+	if err := s.SetModelDisabled(ctx, mHigh.ID, until); err != nil {
+		t.Fatalf("SetModelDisabled: %v", err)
+	}
+
+	// 期内不可命中，只剩低优先级的那个
+	cands, _ := s.SelectModels(ctx, mp.ID)
+	if len(cands) != 1 || cands[0].ModelName != "glm-low" {
+		t.Fatalf("temp disabled model must be skipped: %+v", cands)
+	}
+	// 管理端绑定列表必须保留它，且排到启用渠道段的末尾
+	list, _ := s.ListMappings(ctx)
+	if len(list) != 1 {
+		t.Fatalf("ListMappings: %+v", list)
+	}
+	bound := list[0].BoundModels
+	if len(bound) != 2 || bound[0].Name != "glm-low" || bound[1].Name != "glm-high" || bound[1].DisabledUntil != until {
+		t.Fatalf("bound list must keep temp disabled model at the end: %+v", bound)
+	}
+
+	// 过期即自动恢复可命中，不需要任何清理动作
+	if err := s.SetModelDisabled(ctx, mHigh.ID, time.Now().UTC().Add(-time.Second).Unix()); err != nil {
+		t.Fatalf("SetModelDisabled: %v", err)
+	}
+	cands, _ = s.SelectModels(ctx, mp.ID)
+	if len(cands) != 2 || cands[0].Channel.Name != "high" {
+		t.Fatalf("expired disable must restore order: %+v", cands)
+	}
+
+	// 全部模型临时禁用 → /v1/models 不再暴露该标准名
+	s.SetModelDisabled(ctx, mHigh.ID, until)
+	s.SetModelDisabled(ctx, mLow.ID, until)
+	if pub, _ := s.ListMappingsWithEnabledModels(ctx); len(pub) != 0 {
+		t.Fatalf("mapping with all models temp disabled must be hidden: %+v", pub)
+	}
+
+	// 0 表示解除
+	if err := s.SetModelDisabled(ctx, mHigh.ID, 0); err != nil {
+		t.Fatalf("SetModelDisabled: %v", err)
+	}
+	if pub, _ := s.ListMappingsWithEnabledModels(ctx); len(pub) != 1 {
+		t.Fatalf("clearing disable must restore visibility: %+v", pub)
+	}
+}
 
 func TestLogInsertListGetCleanup(t *testing.T) {
 	s := openTest(t)

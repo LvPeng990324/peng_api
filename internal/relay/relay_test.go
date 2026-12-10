@@ -236,6 +236,10 @@ type testEnv struct {
 }
 
 func newTestEnv(t *testing.T, fbTimeout time.Duration) *testEnv {
+	return newTestEnvAutoDisable(t, fbTimeout, 0)
+}
+
+func newTestEnvAutoDisable(t *testing.T, fbTimeout, autoDisable time.Duration) *testEnv {
 	t.Helper()
 	st, err := store.Open(":memory:")
 	if err != nil {
@@ -247,7 +251,7 @@ func newTestEnv(t *testing.T, fbTimeout time.Duration) *testEnv {
 		t.Fatalf("CreateToken: %v", err)
 	}
 	reg := provider.NewRegistry(provider.NewOpenAI(&http.Client{}, 10*time.Second, fbTimeout))
-	engine := NewEngine(st, reg)
+	engine := NewEngine(st, reg, autoDisable)
 	r := chi.NewRouter()
 	r.Route("/v1", func(r chi.Router) {
 		r.Use(auth.Bearer(st))
@@ -518,6 +522,75 @@ func TestEngineMappingWithoutModels503(t *testing.T) {
 	body := readBody(t, resp)
 	if resp.StatusCode != 503 || !strings.Contains(body, "no available model") {
 		t.Errorf("unbound mapping: %d %s", resp.StatusCode, body)
+	}
+}
+
+// 上游失败后自动临时禁用该模型实体：期内后续请求直接跳过它，不再重复撞同一个模型。
+func TestEngineAutoDisableFailedModel(t *testing.T) {
+	bad := newFakeUpstream(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(500)
+		io.WriteString(w, `{"error":{"message":"boom"}}`)
+	})
+	defer bad.close()
+	good := newFakeUpstream(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"choices":[{"message":{"content":"ok"}}]}`)
+	})
+	defer good.close()
+
+	const disableFor = 10 * time.Minute
+	env := newTestEnvAutoDisable(t, 5*time.Second, disableFor)
+	_, mBad := env.addModel(t, "bad", bad.url(), 10, "m1-bad")
+	_, mGood := env.addModel(t, "good", good.url(), 1, "m1-good")
+	env.addMapping(t, "m1", mBad.ID, mGood.ID)
+
+	req := `{"model":"m1","messages":[]}`
+	if resp := env.chat(t, req); resp.StatusCode != 200 {
+		t.Fatalf("should failover: %d %s", resp.StatusCode, readBody(t, resp))
+	}
+	// 失败那个模型被写入禁用到期时间（约 now+disableFor），成功那个保持 0
+	badModel, _ := env.st.GetModel(context.Background(), mBad.ID)
+	goodModel, _ := env.st.GetModel(context.Background(), mGood.ID)
+	want := time.Now().UTC().Add(disableFor).Unix()
+	if badModel.DisabledUntil < want-5 || badModel.DisabledUntil > want+5 {
+		t.Errorf("failed model must be temp disabled until ~%d, got %d", want, badModel.DisabledUntil)
+	}
+	if goodModel.DisabledUntil != 0 {
+		t.Errorf("successful model must stay enabled: %+v", goodModel)
+	}
+
+	// 第二次请求：bad 已被跳过，不再命中它
+	before := bad.hits.Load()
+	if resp := env.chat(t, req); resp.StatusCode != 200 {
+		t.Fatalf("second request: %d %s", resp.StatusCode, readBody(t, resp))
+	}
+	if bad.hits.Load() != before {
+		t.Errorf("temp disabled model must not be hit again: hits %d → %d", before, bad.hits.Load())
+	}
+	// 本次请求只有一次尝试（bad 不在候选里）：首轮 2 条 + 第二次 1 条
+	logs, total, _ := env.st.ListLogs(context.Background(), store.LogFilter{Page: 1, Size: 10})
+	if total != 3 || logs[0].ChannelName != "good" || logs[0].Attempt != 1 {
+		t.Errorf("disabled model must be excluded from candidates: total=%d %+v", total, logs)
+	}
+}
+
+// 400 是请求本身的问题，不属于「模型不可用」，不能触发自动禁用。
+func TestEngineNoAutoDisableOn400(t *testing.T) {
+	up := newFakeUpstream(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(400)
+		io.WriteString(w, `{"error":{"message":"bad request"}}`)
+	})
+	defer up.close()
+
+	env := newTestEnvAutoDisable(t, 5*time.Second, 10*time.Minute)
+	_, m := env.addModel(t, "bad-req", up.url(), 1, "m1")
+	env.addMapping(t, "m1", m.ID)
+
+	if resp := env.chat(t, `{"model":"m1","messages":[]}`); resp.StatusCode != 400 {
+		t.Fatalf("4xx must be passed through: %d %s", resp.StatusCode, readBody(t, resp))
+	}
+	got, _ := env.st.GetModel(context.Background(), m.ID)
+	if got.DisabledUntil != 0 {
+		t.Errorf("4xx must not disable the model: %+v", got)
 	}
 }
 
@@ -980,7 +1053,7 @@ func TestFinishLogWritesOnceAndReleases(t *testing.T) {
 		t.Fatalf("Open: %v", err)
 	}
 	defer st.Close()
-	e := NewEngine(st, provider.NewRegistry())
+	e := NewEngine(st, provider.NewRegistry(), 0)
 	ctx := context.Background()
 
 	// panic 被 Recoverer 兜住时 defer 仍执行，此时终态可能没写
