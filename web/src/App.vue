@@ -36,7 +36,7 @@ import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
 import zhCN from 'ant-design-vue/es/locale/zh_CN'
 import { message, theme } from 'ant-design-vue'
 import { api } from './api'
-import { guard, loadInitial, store, tabs } from './store'
+import { guard, loadInitial, refreshTab, store, tabs } from './store'
 // 页面组件按需加载：每个页面单独成 chunk，首屏只下载当前页代码
 // 注意必须用 defineAsyncComponent 包裹，裸的 () => import() 会被当成函数组件渲染出 [object Promise]
 const Login = defineAsyncComponent(() => import('./views/Login.vue'))
@@ -56,6 +56,9 @@ const tabLabel = computed(() => (tabs.find(t => t.key === store.tab) || {}).labe
 function onMenu({ key }) {
   if (key === '__logout') { logout(); return }
   store.tab = key
+  // 进页面就重拉该页依赖的数据：别的页面可能刚改过（如渠道优先级影响映射的尝试顺序），
+  // 靠首屏缓存会显示旧数据。不 await，页面先切过去，数据回来自动重渲染。
+  refreshTab(key)
   if (isNarrow()) siderCollapsed.value = true
 }
 

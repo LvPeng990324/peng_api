@@ -96,3 +96,4 @@
 - **额度类型单一注册点** `admin/quotaSources`：白名单、fetch 分发、`GET /api/quota-types` 下拉从此派生
 - **main 只做装配**：过期日志清理抽到 `startLogCleaner(ctx, st, retentionDays)`；超时/周期提为命名常量
 - **前端分层**：`state.js`（reactive 状态）/ `selectors.js`（派生数据）/ `resources.js`（`ensureLoaded` 幂等加载），`store.js` 只 re-export；`api.js` 不持有全局回调；`resources.js` 的 `reportError` 负责错误反馈与 401 登出，`guard` 返回 fn 结果让调用方感知失败，`loadInitial` 用 `loaded` 标记返回就绪状态；各页弹窗都在 `components/`；日志格式化（含状态三态与 processing 本地计时）集中在 `utils.js`
+- **切页重拉数据**：菜单切换（`App.vue` 的 `onMenu`）调 `resources.js` 的 `refreshTab(tab)`，按 `tabDeps` 忽略 `loaded` 标记强制重拉该页依赖的资源（`channels: channels+models`、`models: models+mappings+channels`、`mappings: mappings+models`、`tokens: tokens`；日志页的日志自己在 onMounted 按筛选条件分页拉取，`tabDeps.logs` 只补筛选下拉用的 channels/tokens）。不靠首屏缓存撑页面，避免「在渠道页改了优先级，切到映射页点绑定模型数仍是旧的尝试顺序」这类跨页旧数据；并发请求按资源合并（`pending`），连续切页不会叠加。渠道额度要打上游接口，只在进入渠道页时才查（`refreshTab` 里的 `loadChannelQuotas`），`loadChannelQuotas` 复用已有 `quotaState[c.id]` 并保留上次额度，重刷时单元格不会闪回「加载中…」

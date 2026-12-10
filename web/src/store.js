@@ -2,7 +2,7 @@
 export { store } from './state'
 export { tabs, sortedChannels, channelModels, quotaFor } from './selectors'
 export {
-  guard, ensureLoaded, loadInitial, loadQuotaTypes,
+  guard, ensureLoaded, loadInitial, loadQuotaTypes, refreshTab,
   loadChannels, loadModels, loadMappings, loadTokens,
   refreshChannelQuotas,
 } from './resources'
