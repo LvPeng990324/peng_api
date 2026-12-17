@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS tokens (
   name TEXT NOT NULL,
   token TEXT NOT NULL UNIQUE,
   enabled INTEGER NOT NULL DEFAULT 1,
+  force_mapping_id INTEGER NOT NULL DEFAULT 0,
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS request_logs (
@@ -93,6 +94,7 @@ var addedColumns = []struct{ table, column, ddl string }{
 	{"request_logs", "first_byte_ms", "INTEGER NOT NULL DEFAULT 0"},
 	{"request_logs", "model_actual", "TEXT NOT NULL DEFAULT ''"},
 	{"model_mappings", "parameter_overrides", "TEXT NOT NULL DEFAULT ''"},
+	{"tokens", "force_mapping_id", "INTEGER NOT NULL DEFAULT 0"},
 }
 
 // migrate 执行建表与旧结构迁移；Open 只负责建立连接与 PRAGMA。

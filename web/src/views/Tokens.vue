@@ -16,6 +16,10 @@
       <template v-else-if="column.key === 'enabled'">
         <a-tag :color="t.enabled ? 'success' : 'default'">{{ t.enabled ? '启用' : '禁用' }}</a-tag>
       </template>
+      <template v-else-if="column.key === 'force_mapping'">
+        <a-tag v-if="t.force_mapping" color="blue">{{ t.force_mapping }}</a-tag>
+        <span v-else>-</span>
+      </template>
       <template v-else-if="column.key === 'created_at'">{{ fmtTime(t.created_at) }}</template>
       <template v-else-if="column.key === 'ops'">
         <a-space>
@@ -54,6 +58,7 @@ const columns = [
   { title: '名称', dataIndex: 'name' },
   { title: 'Token', key: 'token' },
   { title: '状态', key: 'enabled', width: 90 },
+  { title: '强制映射', key: 'force_mapping', width: 160 },
   { title: '创建时间', key: 'created_at', width: 170 },
   { title: '操作', key: 'ops', width: 120 },
 ]

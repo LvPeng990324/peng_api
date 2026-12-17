@@ -75,7 +75,7 @@ func TestBearer(t *testing.T) {
 	}
 
 	// 禁用后的 token 拒绝
-	st.UpdateToken(context.Background(), tok.ID, "cline", false)
+	st.UpdateToken(context.Background(), tok.ID, store.TokenUpdate{Name: "cline", Enabled: false})
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 	req.Header.Set("Authorization", "Bearer "+tok.Token)
 	rec := httptest.NewRecorder()

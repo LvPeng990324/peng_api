@@ -42,14 +42,25 @@ func (e *Engine) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 		httpx.InternalOpenAIError(w, err)
 		return
 	}
-	// 标准名大小写敏感精确匹配
-	mapping, err := e.store.ResolveMapping(r.Context(), req.model)
+	// 开启了强制映射的 token 忽略客户端请求的 model，一律路由到所选标准名；
+	// 未开启时按标准名大小写敏感精确匹配
+	var mapping *store.Mapping
+	if tok.ForceMappingID > 0 {
+		mapping, err = e.store.ResolveMappingByID(r.Context(), tok.ForceMappingID)
+	} else {
+		mapping, err = e.store.ResolveMapping(r.Context(), req.model)
+	}
 	if err != nil {
 		httpx.InternalOpenAIError(w, err)
 		return
 	}
 	if mapping == nil {
-		httpx.OpenAIError(w, http.StatusNotFound, "model not found: "+req.model)
+		if tok.ForceMappingID > 0 {
+			// 删除映射时 store.DeleteMapping 会同步清空引用，走到这里只可能是数据被手工改坏
+			httpx.OpenAIError(w, http.StatusNotFound, "forced mapping not found")
+		} else {
+			httpx.OpenAIError(w, http.StatusNotFound, "model not found: "+req.model)
+		}
 		return
 	}
 	candidates, err := e.store.SelectModels(r.Context(), mapping.ID)

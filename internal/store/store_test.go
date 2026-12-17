@@ -157,9 +157,9 @@ func TestOpenDropsLegacySchema(t *testing.T) {
 	if err != nil || len(models) != 0 {
 		t.Fatalf("models must be rebuilt empty: %v %+v", err, models)
 	}
-	// tokens / request_logs 保留
+	// tokens / request_logs 保留；旧 tokens 表补上 force_mapping_id 列（默认 0 = 未开启）
 	toks, err := s.ListTokens(ctx)
-	if err != nil || len(toks) != 1 || toks[0].Name != "keepme" {
+	if err != nil || len(toks) != 1 || toks[0].Name != "keepme" || toks[0].ForceMappingID != 0 {
 		t.Fatalf("tokens must survive: %v %+v", err, toks)
 	}
 	logs, total, err := s.ListLogs(ctx, LogFilter{Page: 1, Size: 10})
@@ -203,7 +203,7 @@ func TestTokenCRUD(t *testing.T) {
 	}
 
 	// 禁用后应查不到
-	if err := s.UpdateToken(ctx, tok.ID, "cline2", false); err != nil {
+	if err := s.UpdateToken(ctx, tok.ID, TokenUpdate{Name: "cline2", Enabled: false}); err != nil {
 		t.Fatalf("UpdateToken: %v", err)
 	}
 	found, err = s.FindTokenByValue(ctx, tok.Token)
@@ -233,6 +233,68 @@ func TestTokenValueUnique(t *testing.T) {
 	b, _ := s.CreateToken(ctx, "b")
 	if a.Token == b.Token {
 		t.Fatal("tokens must be unique random values")
+	}
+}
+
+// Token 强制映射：按映射 id 保存，带出标准名；无效 id 拒绝；删除映射时同步清空引用。
+func TestTokenForceMapping(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	ch, _ := s.CreateChannel(ctx, Channel{Name: "c", Type: "openai", BaseURL: "http://x", APIKey: "k"})
+	m, _ := s.CreateModel(ctx, ch.ID, "glm-free")
+	mp, _ := s.CreateMapping(ctx, MappingInput{Name: "glm-5.3", ModelIDs: []int64{m.ID}})
+	tok, _ := s.CreateToken(ctx, "cline")
+
+	// 新建 token 默认未开启
+	if tok.ForceMappingID != 0 || tok.ForceMapping != "" {
+		t.Fatalf("new token should not force mapping: %+v", tok)
+	}
+
+	// 开启强制映射：Get / List / FindTokenByValue 都带回 id 和标准名
+	if err := s.UpdateToken(ctx, tok.ID, TokenUpdate{Name: "cline", Enabled: true, ForceMappingID: mp.ID}); err != nil {
+		t.Fatalf("UpdateToken force mapping: %v", err)
+	}
+	got, _ := s.GetToken(ctx, tok.ID)
+	if got == nil || got.ForceMappingID != mp.ID || got.ForceMapping != "glm-5.3" {
+		t.Errorf("GetToken force mapping: %+v", got)
+	}
+	list, _ := s.ListTokens(ctx)
+	if len(list) != 1 || list[0].ForceMappingID != mp.ID || list[0].ForceMapping != "glm-5.3" {
+		t.Errorf("ListTokens force mapping: %+v", list)
+	}
+	found, _ := s.FindTokenByValue(ctx, tok.Token)
+	if found == nil || found.ForceMappingID != mp.ID {
+		t.Errorf("FindTokenByValue must carry force_mapping_id: %+v", found)
+	}
+
+	// 映射改名后强制映射自动跟随（按 id 引用）
+	if err := s.UpdateMapping(ctx, mp.ID, MappingInput{Name: "glm-5.3-renamed", ModelIDs: []int64{m.ID}}); err != nil {
+		t.Fatalf("rename mapping: %v", err)
+	}
+	got, _ = s.GetToken(ctx, tok.ID)
+	if got == nil || got.ForceMapping != "glm-5.3-renamed" {
+		t.Errorf("renamed mapping must follow: %+v", got)
+	}
+
+	// 不存在的映射 id → ErrInvalidReference，且不改动原配置
+	if err := s.UpdateToken(ctx, tok.ID, TokenUpdate{Name: "should-not-apply", Enabled: true, ForceMappingID: 9999}); !errors.Is(err, ErrInvalidReference) {
+		t.Errorf("invalid mapping id: got %v", err)
+	}
+	if err := s.UpdateToken(ctx, tok.ID, TokenUpdate{Name: "x", Enabled: true, ForceMappingID: -1}); !errors.Is(err, ErrInvalidReference) {
+		t.Errorf("negative mapping id: got %v", err)
+	}
+	got, _ = s.GetToken(ctx, tok.ID)
+	if got == nil || got.Name != "cline" || got.ForceMappingID != mp.ID {
+		t.Errorf("failed update must not change token: %+v", got)
+	}
+
+	// 删除映射 → token 的强制映射在同一事务内清空
+	if err := s.DeleteMapping(ctx, mp.ID); err != nil {
+		t.Fatalf("DeleteMapping: %v", err)
+	}
+	got, _ = s.GetToken(ctx, tok.ID)
+	if got == nil || got.ForceMappingID != 0 || got.ForceMapping != "" {
+		t.Errorf("deleting mapping must clear token force mapping: %+v", got)
 	}
 }
 

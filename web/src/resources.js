@@ -63,7 +63,7 @@ const tabDeps = {
   channels: ['channels', 'models'],
   models: ['models', 'mappings', 'channels'],
   mappings: ['mappings', 'models'],
-  tokens: ['tokens'],
+  tokens: ['tokens', 'mappings'],
   logs: ['channels', 'tokens'],
 }
 

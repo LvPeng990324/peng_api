@@ -1096,6 +1096,102 @@ func TestCountStreamDelta(t *testing.T) {
 	}
 }
 
+// Token 强制映射：开启后该 token 的请求忽略客户端 model，一律路由到所选标准名；
+// 日志 model_requested 保留客户端原名、model_canonical 记强制标准名。
+func TestEngineTokenForceMapping(t *testing.T) {
+	target := newFakeUpstream(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"choices":[{"message":{"content":"from-target"}}]}`)
+	})
+	defer target.close()
+	other := newFakeUpstream(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"choices":[{"message":{"content":"from-other"}}]}`)
+	})
+	defer other.close()
+
+	env := newTestEnv(t, 5*time.Second)
+	_, mTarget := env.addModel(t, "target-ch", target.url(), 1, "target-upstream")
+	_, mOther := env.addModel(t, "other-ch", other.url(), 1, "other-upstream")
+	targetMapping := env.addMapping(t, "target-std", mTarget.ID)
+	env.addMapping(t, "other-std", mOther.ID)
+
+	// 未开启强制映射：未知模型仍然 404
+	resp := env.chat(t, `{"model":"totally-unknown","messages":[]}`)
+	readBody(t, resp)
+	if resp.StatusCode != 404 {
+		t.Fatalf("unforced token unknown model: %d", resp.StatusCode)
+	}
+
+	// 开启强制映射
+	if err := env.st.UpdateToken(context.Background(), env.tok.ID, store.TokenUpdate{
+		Name: env.tok.Name, Enabled: true, ForceMappingID: targetMapping.ID,
+	}); err != nil {
+		t.Fatalf("UpdateToken: %v", err)
+	}
+
+	// 任意不存在的 model 也路由到强制标准名
+	resp = env.chat(t, `{"model":"totally-unknown","messages":[]}`)
+	body := readBody(t, resp)
+	if resp.StatusCode != 200 || !strings.Contains(body, "from-target") {
+		t.Fatalf("forced request: %d %s", resp.StatusCode, body)
+	}
+	if !strings.Contains(target.lastBody(), `"model":"target-upstream"`) {
+		t.Errorf("upstream model not replaced by forced mapping entity: %s", target.lastBody())
+	}
+
+	// 即使客户端请求的是另一个已存在的标准名，仍走强制标准名
+	resp = env.chat(t, `{"model":"other-std","messages":[]}`)
+	body = readBody(t, resp)
+	if resp.StatusCode != 200 || !strings.Contains(body, "from-target") {
+		t.Fatalf("forced request to other mapping: %d %s", resp.StatusCode, body)
+	}
+	if other.hits.Load() != 0 {
+		t.Errorf("non-forced mapping must not be hit: %d", other.hits.Load())
+	}
+
+	// 日志：requested 是客户端原名，canonical 是强制标准名，actual 是模型实体名
+	logs, total, _ := env.st.ListLogs(context.Background(), store.LogFilter{Page: 1, Size: 10})
+	if total != 2 {
+		t.Fatalf("expected 2 success logs, got %d", total)
+	}
+	l := logs[0] // 最新一条
+	if l.ModelRequested != "other-std" || l.ModelCanonical != "target-std" || l.ModelActual != "target-upstream" {
+		t.Errorf("forced log models: requested=%q canonical=%q actual=%q",
+			l.ModelRequested, l.ModelCanonical, l.ModelActual)
+	}
+
+	// model 字段仍必填（缺失 → 400）
+	resp = env.chat(t, `{"messages":[]}`)
+	readBody(t, resp)
+	if resp.StatusCode != 400 {
+		t.Errorf("missing model must stay 400: %d", resp.StatusCode)
+	}
+
+	// /v1/models 保持现状：仍返回全部可用标准名
+	req, _ := http.NewRequest(http.MethodGet, env.client.URL+"/v1/models", nil)
+	req.Header.Set("Authorization", "Bearer "+env.tok.Token)
+	mresp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	models := readBody(t, mresp)
+	if !strings.Contains(models, `"id":"target-std"`) || !strings.Contains(models, `"id":"other-std"`) {
+		t.Errorf("/v1/models must stay unchanged for forced token: %s", models)
+	}
+
+	// 强制映射无可用模型 → 503
+	empty := env.addMapping(t, "empty-std")
+	if err := env.st.UpdateToken(context.Background(), env.tok.ID, store.TokenUpdate{
+		Name: env.tok.Name, Enabled: true, ForceMappingID: empty.ID,
+	}); err != nil {
+		t.Fatalf("UpdateToken empty mapping: %v", err)
+	}
+	resp = env.chat(t, `{"model":"whatever","messages":[]}`)
+	readBody(t, resp)
+	if resp.StatusCode != 503 {
+		t.Errorf("forced mapping without models: %d", resp.StatusCode)
+	}
+}
+
 func TestFinishStreamReportsProgress(t *testing.T) {
 	body := strings.Join([]string{
 		`data: {"choices":[{"delta":{"role":"assistant"}}]}`,

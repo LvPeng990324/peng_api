@@ -175,9 +175,21 @@ func (s *Store) UpdateMapping(ctx context.Context, id int64, in MappingInput) er
 	return tx.Commit()
 }
 
+// DeleteMapping 删除标准名映射；引用它的 token 强制映射在同一事务内清空
+// （tokens.force_mapping_id 无外键，需要显式收口，避免留下指向不存在映射的悬空 id）。
 func (s *Store) DeleteMapping(ctx context.Context, id int64) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM model_mappings WHERE id=?`, id)
-	return err // 绑定关系由外键 ON DELETE CASCADE 清理
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE tokens SET force_mapping_id=0 WHERE force_mapping_id=?`, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM model_mappings WHERE id=?`, id); err != nil {
+		return err
+	}
+	return tx.Commit() // 绑定关系由外键 ON DELETE CASCADE 清理
 }
 
 func (s *Store) ListMappings(ctx context.Context) ([]Mapping, error) {
@@ -243,13 +255,12 @@ func (s *Store) boundModelsOf(ctx context.Context, mappingID int64) ([]BoundMode
 	return out, rows.Err()
 }
 
-// ResolveMapping 按标准名精确匹配（大小写敏感），未命中返回 nil
-func (s *Store) ResolveMapping(ctx context.Context, name string) (*Mapping, error) {
+func (s *Store) resolveMapping(ctx context.Context, where string, arg any) (*Mapping, error) {
 	var m Mapping
 	var cl, mo sql.NullInt64
 	var ovText string
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, name, context_length, max_output_tokens, parameter_overrides, created_at FROM model_mappings WHERE name=?`, name).
+		`SELECT id, name, context_length, max_output_tokens, parameter_overrides, created_at FROM model_mappings WHERE `+where, arg).
 		Scan(&m.ID, &m.Name, &cl, &mo, &ovText, &m.CreatedAt)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -263,6 +274,17 @@ func (s *Store) ResolveMapping(ctx context.Context, name string) (*Mapping, erro
 		return nil, err
 	}
 	return &m, nil
+}
+
+// ResolveMapping 按标准名精确匹配（大小写敏感），未命中返回 nil
+func (s *Store) ResolveMapping(ctx context.Context, name string) (*Mapping, error) {
+	return s.resolveMapping(ctx, "name=?", name)
+}
+
+// ResolveMappingByID 按 id 精确匹配，未命中返回 nil；供 token 强制映射使用
+// （引用按 id 存，标准名改名后强制映射自动跟随）。
+func (s *Store) ResolveMappingByID(ctx context.Context, id int64) (*Mapping, error) {
+	return s.resolveMapping(ctx, "id=?", id)
 }
 
 // ListMappingsWithEnabledModels 至少绑定了一个「启用渠道下、未临时禁用」模型实体的映射，供 /v1/models

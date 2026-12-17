@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"errors"
 	"net/http"
 
 	"pengapi/internal/httpx"
@@ -9,17 +10,21 @@ import (
 
 // tokenView 是 Token 在管理端唯一的响应形状：列表用 maskedTokenView 打码，
 // 创建与详情用 fullTokenView 返回完整值。DB 实体不再直接序列化。
+// ForceMappingID 为 0 表示未开启强制映射，ForceMapping 为对应标准名（展示用）。
 type tokenView struct {
-	ID        int64  `json:"id"`
-	Name      string `json:"name"`
-	Token     string `json:"token"`
-	Enabled   bool   `json:"enabled"`
-	CreatedAt string `json:"created_at"`
+	ID             int64  `json:"id"`
+	Name           string `json:"name"`
+	Token          string `json:"token"`
+	Enabled        bool   `json:"enabled"`
+	ForceMappingID int64  `json:"force_mapping_id"`
+	ForceMapping   string `json:"force_mapping"`
+	CreatedAt      string `json:"created_at"`
 }
 
 func newTokenView(t store.Token, token string) tokenView {
 	return tokenView{
 		ID: t.ID, Name: t.Name, Token: token, Enabled: t.Enabled,
+		ForceMappingID: t.ForceMappingID, ForceMapping: t.ForceMapping,
 		CreatedAt: t.CreatedAt.Format("2006-01-02 15:04:05"),
 	}
 }
@@ -89,13 +94,25 @@ func (h dataAPI) updateToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Name    string `json:"name"`
-		Enabled bool   `json:"enabled"`
+		Name           string `json:"name"`
+		Enabled        bool   `json:"enabled"`
+		ForceMappingID int64  `json:"force_mapping_id"`
 	}
 	if !httpx.DecodeAdminJSON(w, r, &in) {
 		return
 	}
-	if err := h.store.UpdateToken(r.Context(), id, in.Name, in.Enabled); err != nil {
+	if in.ForceMappingID < 0 {
+		httpx.Error(w, http.StatusBadRequest, "force_mapping_id must be >= 0")
+		return
+	}
+	err := h.store.UpdateToken(r.Context(), id, store.TokenUpdate{
+		Name: in.Name, Enabled: in.Enabled, ForceMappingID: in.ForceMappingID,
+	})
+	if err != nil {
+		if errors.Is(err, store.ErrInvalidReference) {
+			httpx.Error(w, http.StatusBadRequest, "mapping not found")
+			return
+		}
 		httpx.InternalError(w, err)
 		return
 	}

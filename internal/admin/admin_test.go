@@ -481,6 +481,69 @@ func TestTokensAPI(t *testing.T) {
 	readJSON(t, resp)
 }
 
+// Token 强制映射：编辑时传 force_mapping_id，列表/详情回显标准名；无效 id 返回 400；
+// 删除映射后 token 的强制映射同步清空。
+func TestTokensAPIForceMapping(t *testing.T) {
+	env := newAdminEnv(t)
+	chID := env.createChannel(t, "zhipu", "http://x")
+	resp := env.call(t, http.MethodPost, "/api/models", `{"channel_id":`+itoa(chID)+`,"name":"glm-free"}`)
+	mID := int64(readJSON(t, resp)["id"].(float64))
+	resp = env.call(t, http.MethodPost, "/api/mappings",
+		`{"name":"glm-5.3","model_ids":[`+itoa(mID)+`]}`)
+	mpID := int64(readJSON(t, resp)["id"].(float64))
+
+	resp = env.call(t, http.MethodPost, "/api/tokens", `{"name":"force-me"}`)
+	v := readJSON(t, resp)
+	if resp.StatusCode != 201 {
+		t.Fatalf("create token: %d %v", resp.StatusCode, v)
+	}
+	tokID := int64(v["id"].(float64))
+	if v["force_mapping_id"].(float64) != 0 || v["force_mapping"] != "" {
+		t.Errorf("new token should not force mapping: %v", v)
+	}
+
+	// 开启强制映射
+	resp = env.call(t, http.MethodPut, "/api/tokens/"+itoa(tokID),
+		`{"name":"force-me","enabled":true,"force_mapping_id":`+itoa(mpID)+`}`)
+	readJSON(t, resp)
+	if resp.StatusCode != 200 {
+		t.Fatalf("update: %d", resp.StatusCode)
+	}
+	resp = env.call(t, http.MethodGet, "/api/tokens", "")
+	row := readJSON(t, resp)["data"].([]any)[0].(map[string]any)
+	if row["force_mapping_id"].(float64) != float64(mpID) || row["force_mapping"] != "glm-5.3" {
+		t.Errorf("list force mapping: %v", row)
+	}
+	resp = env.call(t, http.MethodGet, "/api/tokens/"+itoa(tokID), "")
+	v = readJSON(t, resp)
+	if v["force_mapping_id"].(float64) != float64(mpID) || v["force_mapping"] != "glm-5.3" {
+		t.Errorf("detail force mapping: %v", v)
+	}
+
+	// 无效映射 id / 负数 → 400
+	resp = env.call(t, http.MethodPut, "/api/tokens/"+itoa(tokID),
+		`{"name":"force-me","enabled":true,"force_mapping_id":9999}`)
+	readJSON(t, resp)
+	if resp.StatusCode != 400 {
+		t.Errorf("missing mapping id: %d", resp.StatusCode)
+	}
+	resp = env.call(t, http.MethodPut, "/api/tokens/"+itoa(tokID),
+		`{"name":"force-me","enabled":true,"force_mapping_id":-1}`)
+	readJSON(t, resp)
+	if resp.StatusCode != 400 {
+		t.Errorf("negative mapping id: %d", resp.StatusCode)
+	}
+
+	// 删除映射 → token 的强制映射清空
+	resp = env.call(t, http.MethodDelete, "/api/mappings/"+itoa(mpID), "")
+	readJSON(t, resp)
+	resp = env.call(t, http.MethodGet, "/api/tokens", "")
+	row = readJSON(t, resp)["data"].([]any)[0].(map[string]any)
+	if row["force_mapping_id"].(float64) != 0 || row["force_mapping"] != "" {
+		t.Errorf("deleting mapping must clear token force mapping: %v", row)
+	}
+}
+
 func TestChannelsAPI(t *testing.T) {
 	env := newAdminEnv(t)
 
