@@ -49,7 +49,7 @@ func TestEndToEnd(t *testing.T) {
 	// 数据准备：渠道 → 模型实体 → 模型映射（标准名 glm-5.3）
 	cl := int64(131072)
 	ch, _ := st.CreateChannel(ctx, store.Channel{
-		Name: "up", Type: "openai", BaseURL: upstream.URL, APIKey: "k", Priority: 1,
+		Name: "up", Type: "openai", BaseURL: upstream.URL, APIKey: "k",
 	})
 	m, _ := st.CreateModel(ctx, ch.ID, "glm-5.3")
 	if _, err := st.CreateMapping(ctx, store.MappingInput{Name: "glm-5.3", ContextLength: &cl, ModelIDs: []int64{m.ID}}); err != nil {

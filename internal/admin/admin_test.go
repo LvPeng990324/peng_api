@@ -100,7 +100,7 @@ func itoa(v int64) string { return strconv.FormatInt(v, 10) }
 func (e *adminEnv) createChannel(t *testing.T, name, baseURL string) int64 {
 	t.Helper()
 	resp := e.call(t, http.MethodPost, "/api/channels",
-		`{"name":"`+name+`","base_url":"`+baseURL+`","api_key":"k","priority":1}`)
+		`{"name":"`+name+`","base_url":"`+baseURL+`","api_key":"k"}`)
 	v := readJSON(t, resp)
 	if resp.StatusCode != 201 {
 		t.Fatalf("create channel: %d %v", resp.StatusCode, v)
@@ -436,6 +436,69 @@ func TestMappingsAPI(t *testing.T) {
 	}
 }
 
+// 拖拽排序接口：按 model_ids 顺序重写该映射的尝试顺序；提交集合不匹配返回 400，映射不存在返回 404
+func TestMappingReorderAPI(t *testing.T) {
+	env := newAdminEnv(t)
+	chID := env.createChannel(t, "zhipu", "http://x")
+	var mids []int64
+	for _, name := range []string{"m1", "m2", "m3"} {
+		resp := env.call(t, http.MethodPost, "/api/models", `{"channel_id":`+itoa(chID)+`,"name":"`+name+`"}`)
+		mids = append(mids, int64(readJSON(t, resp)["id"].(float64)))
+	}
+	resp := env.call(t, http.MethodPost, "/api/mappings",
+		`{"name":"glm-5.3","model_ids":[`+itoa(mids[0])+`,`+itoa(mids[1])+`]}`)
+	mpID := int64(readJSON(t, resp)["id"].(float64))
+
+	orderOf := func() []int64 {
+		r := env.call(t, http.MethodGet, "/api/mappings", "")
+		rows := readJSON(t, r)["data"].([]any)
+		bound := rows[0].(map[string]any)["bound_models"].([]any)
+		out := make([]int64, 0, len(bound))
+		for _, b := range bound {
+			out = append(out, int64(b.(map[string]any)["id"].(float64)))
+		}
+		return out
+	}
+	if got := orderOf(); len(got) != 2 || got[0] != mids[0] || got[1] != mids[1] {
+		t.Fatalf("initial bound order = %v", got)
+	}
+
+	// 重排成功
+	resp = env.call(t, http.MethodPut, "/api/mappings/"+itoa(mpID)+"/models/order",
+		`{"model_ids":[`+itoa(mids[1])+`,`+itoa(mids[0])+`]}`)
+	readJSON(t, resp)
+	if resp.StatusCode != 200 {
+		t.Fatalf("reorder: %d", resp.StatusCode)
+	}
+	if got := orderOf(); len(got) != 2 || got[0] != mids[1] || got[1] != mids[0] {
+		t.Errorf("reordered bound order = %v", got)
+	}
+
+	// 集合不匹配 / 缺字段 → 400，顺序不变
+	for _, body := range []string{
+		`{"model_ids":[` + itoa(mids[0]) + `]}`,
+		`{"model_ids":[` + itoa(mids[0]) + `,` + itoa(mids[1]) + `,` + itoa(mids[2]) + `]}`,
+		`{"model_ids":[` + itoa(mids[0]) + `,` + itoa(mids[0]) + `]}`,
+		`{}`,
+	} {
+		resp = env.call(t, http.MethodPut, "/api/mappings/"+itoa(mpID)+"/models/order", body)
+		readJSON(t, resp)
+		if resp.StatusCode != 400 {
+			t.Errorf("bad reorder %s: %d", body, resp.StatusCode)
+		}
+	}
+	if got := orderOf(); len(got) != 2 || got[0] != mids[1] || got[1] != mids[0] {
+		t.Errorf("failed reorder must not change order: %v", got)
+	}
+
+	// 映射不存在 → 404
+	resp = env.call(t, http.MethodPut, "/api/mappings/9999/models/order", `{"model_ids":[]}`)
+	readJSON(t, resp)
+	if resp.StatusCode != 404 {
+		t.Errorf("missing mapping: %d", resp.StatusCode)
+	}
+}
+
 func TestTokensAPI(t *testing.T) {
 	env := newAdminEnv(t)
 
@@ -549,22 +612,21 @@ func TestChannelsAPI(t *testing.T) {
 
 	// 创建渠道（不含模型绑定）
 	resp := env.call(t, http.MethodPost, "/api/channels", `{
-		"name":"zhipu","base_url":"https://api.bigmodel.cn/coding/paas/v4","api_key":"k1",
-		"priority":10}`)
+		"name":"zhipu","base_url":"https://api.bigmodel.cn/coding/paas/v4","api_key":"k1"}`)
 	v := readJSON(t, resp)
 	if resp.StatusCode != 201 {
 		t.Fatalf("create: %d %v", resp.StatusCode, v)
 	}
 	chID := int64(v["id"].(float64))
 
-	// 列表：无绑定/健康状态字段
+	// 列表：无绑定/健康状态字段，渠道优先级字段已下线
 	resp = env.call(t, http.MethodGet, "/api/channels", "")
 	v = readJSON(t, resp)
 	ch := v["data"].([]any)[0].(map[string]any)
-	if ch["name"] != "zhipu" || ch["priority"].(float64) != 10 || ch["enabled"] != true {
+	if ch["name"] != "zhipu" || ch["enabled"] != true {
 		t.Fatalf("list: %v", ch)
 	}
-	for _, gone := range []string{"models", "auto_disabled", "consecutive_failures", "disabled_until", "test_model"} {
+	for _, gone := range []string{"models", "priority", "auto_disabled", "consecutive_failures", "disabled_until", "test_model"} {
 		if _, ok := ch[gone]; ok {
 			t.Errorf("field %s must be gone: %v", gone, ch)
 		}
@@ -579,7 +641,7 @@ func TestChannelsAPI(t *testing.T) {
 
 	// 更新
 	resp = env.call(t, http.MethodPut, "/api/channels/"+itoa(chID), `{
-		"name":"zhipu2","base_url":"https://example.com/v1","api_key":"k2","priority":5,
+		"name":"zhipu2","base_url":"https://example.com/v1","api_key":"k2",
 		"enabled":true}`)
 	if resp.StatusCode != 200 {
 		t.Fatalf("update: %d", resp.StatusCode)

@@ -13,7 +13,6 @@ CREATE TABLE IF NOT EXISTS channels (
   base_url TEXT NOT NULL,
   api_key TEXT NOT NULL,
   quota_token TEXT NOT NULL DEFAULT '',
-  priority INTEGER NOT NULL DEFAULT 0,
   enabled INTEGER NOT NULL DEFAULT 1,
   remark TEXT NOT NULL DEFAULT '',
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP
@@ -37,6 +36,7 @@ CREATE TABLE IF NOT EXISTS model_mappings (
 CREATE TABLE IF NOT EXISTS model_mapping_models (
   mapping_id INTEGER NOT NULL REFERENCES model_mappings(id) ON DELETE CASCADE,
   model_id INTEGER NOT NULL REFERENCES models(id) ON DELETE CASCADE,
+  sort_order INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (mapping_id, model_id)
 );
 CREATE TABLE IF NOT EXISTS tokens (
@@ -95,6 +95,7 @@ var addedColumns = []struct{ table, column, ddl string }{
 	{"request_logs", "model_actual", "TEXT NOT NULL DEFAULT ''"},
 	{"model_mappings", "parameter_overrides", "TEXT NOT NULL DEFAULT ''"},
 	{"tokens", "force_mapping_id", "INTEGER NOT NULL DEFAULT 0"},
+	{"model_mapping_models", "sort_order", "INTEGER NOT NULL DEFAULT 0"},
 }
 
 // migrate 执行建表与旧结构迁移；Open 只负责建立连接与 PRAGMA。

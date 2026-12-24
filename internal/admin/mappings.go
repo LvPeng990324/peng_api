@@ -135,6 +135,38 @@ func (h dataAPI) updateMapping(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+// reorderMappingModels 按传入顺序重写映射下绑定模型的尝试顺序（model_ids 必须是当前绑定集合的排列）
+func (h dataAPI) reorderMappingModels(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		ModelIDs []int64 `json:"model_ids"`
+	}
+	if !httpx.DecodeAdminJSON(w, r, &in) {
+		return
+	}
+	if in.ModelIDs == nil {
+		httpx.Error(w, http.StatusBadRequest, "model_ids is required")
+		return
+	}
+	err := h.store.ReorderMappingModels(r.Context(), id, in.ModelIDs)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			httpx.Error(w, http.StatusNotFound, "mapping not found")
+			return
+		}
+		if errors.Is(err, store.ErrInvalidReference) {
+			httpx.Error(w, http.StatusBadRequest, "model_ids must be a permutation of current bound models")
+			return
+		}
+		httpx.InternalError(w, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
 func (h dataAPI) deleteMapping(w http.ResponseWriter, r *http.Request) {
 	id, ok := parseID(w, r)
 	if !ok {

@@ -10,9 +10,9 @@ export const tabs = [
 ]
 
 export const sortedChannels = computed(
-  // 状态（启用在前、禁用沉底）→ 优先级（大在前）→ id（小在前）
+  // 状态（启用在前、禁用沉底）→ id（小在前）
   () => [...store.channels].sort((a, b) =>
-    (b.enabled === true) - (a.enabled === true) || b.priority - a.priority || a.id - b.id),
+    (b.enabled === true) - (a.enabled === true) || a.id - b.id),
 )
 
 export function channelModels(c) {

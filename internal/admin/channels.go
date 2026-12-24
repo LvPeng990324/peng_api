@@ -19,7 +19,6 @@ type channelInput struct {
 	QuotaToken string `json:"quota_token"`
 	BaseURL    string `json:"base_url"`
 	APIKey     string `json:"api_key"`
-	Priority   int    `json:"priority"`
 	Enabled    *bool  `json:"enabled"`
 	Remark     string `json:"remark"`
 }
@@ -49,8 +48,7 @@ func (in channelInput) validate(validType func(string) bool) string {
 func (in channelInput) toChannel(id int64, enabled bool) store.Channel {
 	return store.Channel{
 		ID: id, Name: in.Name, Type: in.Type, QuotaType: in.QuotaType, QuotaToken: in.QuotaToken,
-		BaseURL: in.BaseURL, APIKey: in.APIKey, Priority: in.Priority,
-		Enabled: enabled, Remark: in.Remark,
+		BaseURL: in.BaseURL, APIKey: in.APIKey, Enabled: enabled, Remark: in.Remark,
 	}
 }
 

@@ -264,10 +264,10 @@ func newTestEnvAutoDisable(t *testing.T, fbTimeout, autoDisable time.Duration) *
 }
 
 // 建渠道 + 其下一个模型实体，返回两者
-func (e *testEnv) addModel(t *testing.T, channelName, baseURL string, priority int, modelName string) (*store.Channel, *store.Model) {
+func (e *testEnv) addModel(t *testing.T, channelName, baseURL, modelName string) (*store.Channel, *store.Model) {
 	t.Helper()
 	ch, err := e.st.CreateChannel(context.Background(), store.Channel{
-		Name: channelName, Type: "openai", BaseURL: baseURL, APIKey: "upkey", Priority: priority,
+		Name: channelName, Type: "openai", BaseURL: baseURL, APIKey: "upkey",
 	})
 	if err != nil {
 		t.Fatalf("CreateChannel: %v", err)
@@ -318,7 +318,7 @@ func TestEngineSuccessMappingAndEntityRename(t *testing.T) {
 
 	env := newTestEnv(t, 5*time.Second)
 	// 标准名 glm-5.3 → 绑定 zhipu 渠道下的模型实体 glm-5.3-free
-	_, m := env.addModel(t, "zhipu", up.url(), 1, "glm-5.3-free")
+	_, m := env.addModel(t, "zhipu", up.url(), "glm-5.3-free")
 	env.addMapping(t, "glm-5.3", m.ID)
 
 	resp := env.chat(t, `{"model":"glm-5.3","messages":[{"role":"user","content":"ping"}]}`)
@@ -359,7 +359,7 @@ func TestEngineAgentHeaderAndUserAgentFallback(t *testing.T) {
 	defer up.close()
 
 	env := newTestEnv(t, 5*time.Second)
-	_, m := env.addModel(t, "ch", up.url(), 1, "m1")
+	_, m := env.addModel(t, "ch", up.url(), "m1")
 	env.addMapping(t, "m1", m.ID)
 
 	// X-Client-Name 优先
@@ -406,7 +406,7 @@ func TestEngineModelNameCaseSensitive(t *testing.T) {
 	defer up.close()
 
 	env := newTestEnv(t, 5*time.Second)
-	_, m := env.addModel(t, "zhipu", up.url(), 1, "glm-5.3-free")
+	_, m := env.addModel(t, "zhipu", up.url(), "glm-5.3-free")
 	env.addMapping(t, "glm-5.3", m.ID)
 
 	// 大小写不同 → 404，不命中
@@ -432,9 +432,9 @@ func TestEngineFailoverOn500(t *testing.T) {
 	defer good.close()
 
 	env := newTestEnv(t, 5*time.Second)
-	// 同一映射绑定两个渠道下的模型实体；bad 优先级高，先试
-	_, mBad := env.addModel(t, "bad", bad.url(), 10, "m1-bad")
-	_, mGood := env.addModel(t, "good", good.url(), 1, "m1-good")
+	// 同一映射绑定两个渠道下的模型实体；bad 排在前面，先试
+	_, mBad := env.addModel(t, "bad", bad.url(), "m1-bad")
+	_, mGood := env.addModel(t, "good", good.url(), "m1-good")
 	env.addMapping(t, "m1", mBad.ID, mGood.ID)
 
 	resp := env.chat(t, `{"model":"m1","messages":[]}`)
@@ -478,8 +478,9 @@ func TestEngine400PassthroughNoFailover(t *testing.T) {
 	defer other.close()
 
 	env := newTestEnv(t, 5*time.Second)
-	_, m1 := env.addModel(t, "ch", up.url(), 10, "m1")
-	_, m2 := env.addModel(t, "other", other.url(), 1, "m1")
+	// 同一映射绑定两个渠道下的模型实体；m1 排前面，先试
+	_, m1 := env.addModel(t, "ch", up.url(), "m1")
+	_, m2 := env.addModel(t, "other", other.url(), "m1")
 	env.addMapping(t, "m1", m1.ID, m2.ID)
 
 	resp := env.chat(t, `{"model":"m1","messages":[]}`)
@@ -499,7 +500,7 @@ func TestEngineAllFail503(t *testing.T) {
 	defer up.close()
 
 	env := newTestEnv(t, 5*time.Second)
-	_, m := env.addModel(t, "only", up.url(), 1, "m1")
+	_, m := env.addModel(t, "only", up.url(), "m1")
 	env.addMapping(t, "m1", m.ID)
 
 	for i := 0; i < 4; i++ { // 不再自动禁用：每次都尝试、每次都 503
@@ -539,8 +540,8 @@ func TestEngineAutoDisableFailedModel(t *testing.T) {
 
 	const disableFor = 10 * time.Minute
 	env := newTestEnvAutoDisable(t, 5*time.Second, disableFor)
-	_, mBad := env.addModel(t, "bad", bad.url(), 10, "m1-bad")
-	_, mGood := env.addModel(t, "good", good.url(), 1, "m1-good")
+	_, mBad := env.addModel(t, "bad", bad.url(), "m1-bad")
+	_, mGood := env.addModel(t, "good", good.url(), "m1-good")
 	env.addMapping(t, "m1", mBad.ID, mGood.ID)
 
 	req := `{"model":"m1","messages":[]}`
@@ -582,7 +583,7 @@ func TestEngineNoAutoDisableOn400(t *testing.T) {
 	defer up.close()
 
 	env := newTestEnvAutoDisable(t, 5*time.Second, 10*time.Minute)
-	_, m := env.addModel(t, "bad-req", up.url(), 1, "m1")
+	_, m := env.addModel(t, "bad-req", up.url(), "m1")
 	env.addMapping(t, "m1", m.ID)
 
 	if resp := env.chat(t, `{"model":"m1","messages":[]}`); resp.StatusCode != 400 {
@@ -605,8 +606,8 @@ func TestEngineDisabledChannelSkipped(t *testing.T) {
 	defer off.close()
 
 	env := newTestEnv(t, 5*time.Second)
-	chOff, mOff := env.addModel(t, "off", off.url(), 100, "m1") // 优先级最高但禁用
-	_, mOn := env.addModel(t, "on", up.url(), 1, "m1")
+	chOff, mOff := env.addModel(t, "off", off.url(), "m1") // 排在最前但渠道已禁用
+	_, mOn := env.addModel(t, "on", up.url(), "m1")
 	env.addMapping(t, "m1", mOff.ID, mOn.ID)
 	if err := env.st.SetChannelEnabled(context.Background(), chOff.ID, false); err != nil {
 		t.Fatal(err)
@@ -670,7 +671,7 @@ func TestEngineStreamPassthroughAndLog(t *testing.T) {
 	defer up.close()
 
 	env := newTestEnv(t, 5*time.Second)
-	_, m := env.addModel(t, "ch", up.url(), 1, "m1")
+	_, m := env.addModel(t, "ch", up.url(), "m1")
 	env.addMapping(t, "m1", m.ID)
 
 	resp := env.chat(t, `{"model":"m1","messages":[],"stream":true}`)
@@ -709,8 +710,8 @@ func TestEngineStreamFirstByteTimeoutFailover(t *testing.T) {
 	defer fast.close()
 
 	env := newTestEnv(t, 150*time.Millisecond) // 首字节超时 150ms
-	_, mSlow := env.addModel(t, "slow", slow.URL, 10, "m1")
-	_, mFast := env.addModel(t, "fast", fast.url(), 1, "m1")
+	_, mSlow := env.addModel(t, "slow", slow.URL, "m1")
+	_, mFast := env.addModel(t, "fast", fast.url(), "m1")
 	env.addMapping(t, "m1", mSlow.ID, mFast.ID)
 
 	resp := env.chat(t, `{"model":"m1","messages":[],"stream":true}`)
@@ -837,7 +838,7 @@ func TestModelsEndpoint(t *testing.T) {
 	defer up.close()
 
 	env := newTestEnv(t, 5*time.Second)
-	_, m := env.addModel(t, "ch", up.url(), 1, "glm-5.3-free")
+	_, m := env.addModel(t, "ch", up.url(), "glm-5.3-free")
 	cl, mot := int64(131072), int64(8192)
 	if _, err := env.st.CreateMapping(context.Background(), store.MappingInput{Name: "glm-5.3", ContextLength: &cl, MaxOutputTokens: &mot, ModelIDs: []int64{m.ID}}); err != nil {
 		t.Fatal(err)
@@ -872,7 +873,7 @@ func TestEngineParameterOverrides(t *testing.T) {
 	defer up.close()
 
 	env := newTestEnv(t, 5*time.Second)
-	_, m := env.addModel(t, "ch", up.url(), 1, "glm-5.3-free")
+	_, m := env.addModel(t, "ch", up.url(), "glm-5.3-free")
 	// 标准名 glm-5.3：强制 temperature=1、stream=false，客户端传什么都被覆盖
 	mp, err := env.st.CreateMapping(context.Background(), store.MappingInput{Name: "glm-5.3", ModelIDs: []int64{m.ID}, ParameterOverrides: map[string]any{"temperature": float64(1), "stream": false}})
 
@@ -941,7 +942,7 @@ func TestEngineProcessingLogVisibleBeforeResponse(t *testing.T) {
 	defer unblock() // 断言失败时也要放走上游，避免 httptest.Server.Close 卡住
 
 	env := newTestEnv(t, 5*time.Second)
-	_, m := env.addModel(t, "up", up.url(), 1, "m1-free")
+	_, m := env.addModel(t, "up", up.url(), "m1-free")
 	env.addMapping(t, "m1", m.ID)
 
 	done := make(chan *http.Response, 1)
@@ -1034,7 +1035,7 @@ func TestEngineNoProcessingLeftOnFailure(t *testing.T) {
 	defer up.close()
 
 	env := newTestEnv(t, 5*time.Second)
-	_, m := env.addModel(t, "up", up.url(), 1, "m1")
+	_, m := env.addModel(t, "up", up.url(), "m1")
 	env.addMapping(t, "m1", m.ID)
 
 	readBody(t, env.chat(t, `{"model":"m1","messages":[]}`))
@@ -1109,8 +1110,8 @@ func TestEngineTokenForceMapping(t *testing.T) {
 	defer other.close()
 
 	env := newTestEnv(t, 5*time.Second)
-	_, mTarget := env.addModel(t, "target-ch", target.url(), 1, "target-upstream")
-	_, mOther := env.addModel(t, "other-ch", other.url(), 1, "other-upstream")
+	_, mTarget := env.addModel(t, "target-ch", target.url(), "target-upstream")
+	_, mOther := env.addModel(t, "other-ch", other.url(), "other-upstream")
 	targetMapping := env.addMapping(t, "target-std", mTarget.ID)
 	env.addMapping(t, "other-std", mOther.ID)
 

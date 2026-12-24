@@ -304,7 +304,7 @@ func TestChannelCRUD(t *testing.T) {
 
 	ch, err := s.CreateChannel(ctx, Channel{
 		Name: "zhipu", Type: "openai", QuotaType: "openrouter", BaseURL: "https://api.bigmodel.cn/coding/paas/v4",
-		APIKey: "key1", Priority: 10,
+		APIKey: "key1",
 	})
 	if err != nil {
 		t.Fatalf("CreateChannel: %v", err)
@@ -314,7 +314,7 @@ func TestChannelCRUD(t *testing.T) {
 	if err != nil || got == nil {
 		t.Fatalf("GetChannel: %v", err)
 	}
-	if got.Name != "zhipu" || got.Priority != 10 || !got.Enabled || got.QuotaType != "openrouter" {
+	if got.Name != "zhipu" || !got.Enabled || got.QuotaType != "openrouter" {
 		t.Errorf("unexpected channel: %+v", got)
 	}
 	list, err := s.ListChannels(ctx)
@@ -324,12 +324,12 @@ func TestChannelCRUD(t *testing.T) {
 
 	if err := s.UpdateChannel(ctx, Channel{
 		ID: ch.ID, Name: "zhipu2", Type: "openai", QuotaType: "kimi", BaseURL: got.BaseURL, APIKey: "key2",
-		Priority: 5, Enabled: true,
+		Enabled: true,
 	}); err != nil {
 		t.Fatalf("UpdateChannel: %v", err)
 	}
 	got3, _ := s.GetChannel(ctx, ch.ID)
-	if got3.Name != "zhipu2" || got3.APIKey != "key2" || got3.Priority != 5 || got3.QuotaType != "kimi" {
+	if got3.Name != "zhipu2" || got3.APIKey != "key2" || got3.QuotaType != "kimi" {
 		t.Errorf("update lost fields: %+v", got3)
 	}
 
@@ -465,17 +465,17 @@ func TestSelectModelsOrderAndDisabledSkip(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
 
-	low, _ := s.CreateChannel(ctx, Channel{Name: "low", Type: "openai", BaseURL: "http://low", APIKey: "k", Priority: 1})
-	high, _ := s.CreateChannel(ctx, Channel{Name: "high", Type: "openai", BaseURL: "http://high", APIKey: "k", Priority: 10})
-	off, _ := s.CreateChannel(ctx, Channel{Name: "off", Type: "openai", BaseURL: "http://off", APIKey: "k", Priority: 100})
-	mLow, _ := s.CreateModel(ctx, low.ID, "glm-low")
-	mHigh1, _ := s.CreateModel(ctx, high.ID, "glm-high-1")
-	mHigh2, _ := s.CreateModel(ctx, high.ID, "glm-high-2")
-	mOff, _ := s.CreateModel(ctx, off.ID, "glm-off")
+	chA, _ := s.CreateChannel(ctx, Channel{Name: "a", Type: "openai", BaseURL: "http://a", APIKey: "k"})
+	chB, _ := s.CreateChannel(ctx, Channel{Name: "b", Type: "openai", BaseURL: "http://b", APIKey: "k"})
+	off, _ := s.CreateChannel(ctx, Channel{Name: "off", Type: "openai", BaseURL: "http://off", APIKey: "k"})
+	mA1, _ := s.CreateModel(ctx, chA.ID, "a1")
+	mA2, _ := s.CreateModel(ctx, chA.ID, "a2")
+	mB, _ := s.CreateModel(ctx, chB.ID, "b1")
+	mOff, _ := s.CreateModel(ctx, off.ID, "off")
 	s.SetChannelEnabled(ctx, off.ID, false)
 
-	mp, err := s.CreateMapping(ctx, MappingInput{Name: "glm-5.3", ModelIDs: []int64{mLow.ID, mHigh1.ID, mHigh2.ID, mOff.ID}})
-
+	// 尝试顺序就是绑定时的传入顺序（每个映射自己一套排序），与渠道、模型 id 无关
+	mp, err := s.CreateMapping(ctx, MappingInput{Name: "glm-5.3", ModelIDs: []int64{mB.ID, mA2.ID, mOff.ID, mA1.ID}})
 	if err != nil {
 		t.Fatalf("CreateMapping: %v", err)
 	}
@@ -484,15 +484,26 @@ func TestSelectModelsOrderAndDisabledSkip(t *testing.T) {
 	if err != nil || len(cands) != 3 {
 		t.Fatalf("SelectModels: %v len=%d", err, len(cands))
 	}
-	// priority DESC → high 在前；同渠道按 model id ASC；禁用渠道剔除
-	want := []string{"glm-high-1", "glm-high-2", "glm-low"}
+	want := []string{"b1", "a2", "a1"} // 禁用渠道的 off 被跳过，其余按 sort_order
 	for i, w := range want {
 		if cands[i].ModelName != w {
 			t.Errorf("cand[%d] = %s, want %s", i, cands[i].ModelName, w)
 		}
 	}
-	if cands[0].Channel.Name != "high" || cands[0].Channel.BaseURL != "http://high" {
+	if cands[0].Channel.Name != "b" || cands[0].Channel.BaseURL != "http://b" {
 		t.Errorf("channel info not carried: %+v", cands[0].Channel)
+	}
+
+	// 重新排序（含禁用渠道的模型一起作为完整排列提交）：可用模型按新顺序命中
+	if err := s.ReorderMappingModels(ctx, mp.ID, []int64{mA1.ID, mOff.ID, mB.ID, mA2.ID}); err != nil {
+		t.Fatalf("ReorderMappingModels: %v", err)
+	}
+	cands, _ = s.SelectModels(ctx, mp.ID)
+	want = []string{"a1", "b1", "a2"}
+	for i, w := range want {
+		if cands[i].ModelName != w {
+			t.Errorf("after reorder cand[%d] = %s, want %s", i, cands[i].ModelName, w)
+		}
 	}
 
 	// 未绑定任何模型的映射 → 空
@@ -503,58 +514,153 @@ func TestSelectModelsOrderAndDisabledSkip(t *testing.T) {
 	}
 }
 
-// 管理端「绑定模型」列表的顺序必须与请求进来后实际尝试的顺序一致；
-// 同时不能丢掉禁用渠道下的绑定（编辑映射时 model_ids 来自该列表并全量替换）。
+// 绑定列表的顺序就是该映射自己的尝试顺序；禁用渠道/临时禁用的模型保留在原位并带状态字段，可参与拖拽。
 func TestBoundModelsFollowCallOrder(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
 
-	low, _ := s.CreateChannel(ctx, Channel{Name: "low", Type: "openai", BaseURL: "http://low", APIKey: "k", Priority: 1})
-	high, _ := s.CreateChannel(ctx, Channel{Name: "high", Type: "openai", BaseURL: "http://high", APIKey: "k", Priority: 10})
-	off, _ := s.CreateChannel(ctx, Channel{Name: "off", Type: "openai", BaseURL: "http://off", APIKey: "k", Priority: 100})
-	mLow, _ := s.CreateModel(ctx, low.ID, "glm-low")
-	mHigh1, _ := s.CreateModel(ctx, high.ID, "glm-high-1")
-	mHigh2, _ := s.CreateModel(ctx, high.ID, "glm-high-2")
-	mOff, _ := s.CreateModel(ctx, off.ID, "glm-off")
+	chA, _ := s.CreateChannel(ctx, Channel{Name: "a", Type: "openai", BaseURL: "http://a", APIKey: "k"})
+	chB, _ := s.CreateChannel(ctx, Channel{Name: "b", Type: "openai", BaseURL: "http://b", APIKey: "k"})
+	off, _ := s.CreateChannel(ctx, Channel{Name: "off", Type: "openai", BaseURL: "http://off", APIKey: "k"})
+	mA1, _ := s.CreateModel(ctx, chA.ID, "a1")
+	mA2, _ := s.CreateModel(ctx, chA.ID, "a2")
+	mB, _ := s.CreateModel(ctx, chB.ID, "b1")
+	mOff, _ := s.CreateModel(ctx, off.ID, "off")
 	s.SetChannelEnabled(ctx, off.ID, false)
 
-	// 绑定顺序刻意与调用顺序相反
-	mp, err := s.CreateMapping(ctx, MappingInput{Name: "glm-5.3", ModelIDs: []int64{mLow.ID, mOff.ID, mHigh2.ID, mHigh1.ID}})
-
+	// 绑定顺序刻意与模型 id 相反，验证按 sort_order 而不是 id/渠道排序
+	mp, err := s.CreateMapping(ctx, MappingInput{Name: "glm-5.3", ModelIDs: []int64{mB.ID, mOff.ID, mA2.ID, mA1.ID}})
 	if err != nil {
 		t.Fatalf("CreateMapping: %v", err)
 	}
 
-	cands, err := s.SelectModels(ctx, mp.ID)
-	if err != nil {
-		t.Fatalf("SelectModels: %v", err)
-	}
 	list, err := s.ListMappings(ctx)
 	if err != nil {
 		t.Fatalf("ListMappings: %v", err)
 	}
-
+	// 调用候选 = 去掉禁用渠道后的子序列
+	cands, _ := s.SelectModels(ctx, mp.ID)
 	for _, bound := range [][]BoundModel{mp.BoundModels, list[0].BoundModels} {
-		if len(bound) != 4 {
-			t.Fatalf("禁用渠道的绑定必须保留，got %d: %+v", len(bound), bound)
+		got := make([]int64, 0, len(bound))
+		for _, b := range bound {
+			got = append(got, b.ID)
 		}
-		// 前 len(cands) 项逐项对齐真实调用顺序
+		want := []int64{mB.ID, mOff.ID, mA2.ID, mA1.ID}
+		if len(got) != len(want) {
+			t.Fatalf("bound list must keep all bindings: %+v", bound)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("bound[%d] = %d, want %d", i, got[i], want[i])
+			}
+		}
+		// 前 len(cands) 项去掉禁用渠道模型后与真实调用顺序一致
+		callable := make([]BoundModel, 0, len(bound))
+		for _, b := range bound {
+			if b.ChannelEnabled {
+				callable = append(callable, b)
+			}
+		}
+		if len(callable) != len(cands) {
+			t.Fatalf("callable bound = %d, candidates = %d", len(callable), len(cands))
+		}
 		for i, c := range cands {
-			if bound[i].Name != c.ModelName || bound[i].ChannelName != c.Channel.Name {
-				t.Errorf("bound[%d] = %s/%s, want %s/%s", i, bound[i].ChannelName, bound[i].Name, c.Channel.Name, c.ModelName)
-			}
-			if !bound[i].ChannelEnabled {
-				t.Errorf("bound[%d] must come from an enabled channel", i)
-			}
-			if i > 0 && bound[i-1].ChannelPriority < bound[i].ChannelPriority {
-				t.Errorf("bound[%d] priority out of order: %d then %d",
-					i, bound[i-1].ChannelPriority, bound[i].ChannelPriority)
+			if callable[i].Name != c.ModelName || callable[i].ChannelName != c.Channel.Name {
+				t.Errorf("callable[%d] = %s/%s, want %s/%s", i, callable[i].ChannelName, callable[i].Name, c.Channel.Name, c.ModelName)
 			}
 		}
-		// 禁用渠道排在末尾，且仍带着启用状态标记
-		if last := bound[len(bound)-1]; last.Name != "glm-off" || last.ChannelEnabled || last.ChannelPriority != 100 {
-			t.Errorf("disabled channel model should be last and marked disabled: %+v", last)
+		if last := bound[2]; last.Name != "a2" || !last.ChannelEnabled {
+			t.Errorf("bound model should stay in its sorted slot: %+v", last)
 		}
+		if offBound := bound[1]; offBound.Name != "off" || offBound.ChannelEnabled {
+			t.Errorf("disabled channel model should stay in its slot and be marked disabled: %+v", offBound)
+		}
+	}
+}
+
+// 拖拽排序：必须提交当前绑定集合的完整排列，否则拒绝且不改动原顺序。
+func TestReorderMappingModelsValidation(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	ch, _ := s.CreateChannel(ctx, Channel{Name: "c", Type: "openai", BaseURL: "http://x", APIKey: "k"})
+	m1, _ := s.CreateModel(ctx, ch.ID, "m1")
+	m2, _ := s.CreateModel(ctx, ch.ID, "m2")
+	m3, _ := s.CreateModel(ctx, ch.ID, "m3")
+	mp, _ := s.CreateMapping(ctx, MappingInput{Name: "std", ModelIDs: []int64{m1.ID, m2.ID}})
+
+	bad := [][]int64{
+		{m1.ID},               // 少了 m2
+		{m1.ID, m2.ID, m3.ID}, // 多了未绑定的 m3
+		{m1.ID, m1.ID},        // 重复
+		{m1.ID, m3.ID},        // 用未绑定模型替换了 m2
+		{},                    // 清空
+	}
+	for _, ids := range bad {
+		if err := s.ReorderMappingModels(ctx, mp.ID, ids); !errors.Is(err, ErrInvalidReference) {
+			t.Errorf("ids %v: got %v, want ErrInvalidReference", ids, err)
+		}
+	}
+	// 原顺序不变
+	cands, _ := s.SelectModels(ctx, mp.ID)
+	if len(cands) != 2 || cands[0].ModelName != "m1" || cands[1].ModelName != "m2" {
+		t.Errorf("failed reorder must not change order: %+v", cands)
+	}
+	if err := s.ReorderMappingModels(ctx, 9999, []int64{}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("missing mapping: got %v, want ErrNotFound", err)
+	}
+}
+
+// 模型侧编辑绑定只增删关系，不打乱该映射已排好的顺序；新绑定追加到末尾。
+func TestUpdateModelPreservesMappingOrder(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	ch, _ := s.CreateChannel(ctx, Channel{Name: "c", Type: "openai", BaseURL: "http://x", APIKey: "k"})
+	m1, _ := s.CreateModel(ctx, ch.ID, "m1")
+	m2, _ := s.CreateModel(ctx, ch.ID, "m2")
+	m3, _ := s.CreateModel(ctx, ch.ID, "m3")
+
+	mpA, _ := s.CreateMapping(ctx, MappingInput{Name: "a", ModelIDs: []int64{m2.ID, m1.ID}})
+	mpB, _ := s.CreateMapping(ctx, MappingInput{Name: "b", ModelIDs: []int64{m1.ID}})
+
+	names := func(mappingID int64) []string {
+		list, _ := s.ListMappings(ctx)
+		for _, mp := range list {
+			if mp.ID == mappingID {
+				out := make([]string, 0, len(mp.BoundModels))
+				for _, b := range mp.BoundModels {
+					out = append(out, b.Name)
+				}
+				return out
+			}
+		}
+		return nil
+	}
+	if got := names(mpA.ID); len(got) != 2 || got[0] != "m2" || got[1] != "m1" {
+		t.Fatalf("initial mpA order: %v", got)
+	}
+
+	// 给 m3 绑定两个已有映射：A 追加到末尾，B 追加到末尾
+	ids := []int64{mpA.ID, mpB.ID}
+	if err := s.UpdateModel(ctx, m3.ID, ModelUpdate{Name: "m3", MappingIDs: &ids}); err != nil {
+		t.Fatalf("UpdateModel bind: %v", err)
+	}
+	if got := names(mpA.ID); len(got) != 3 || got[0] != "m2" || got[1] != "m1" || got[2] != "m3" {
+		t.Errorf("existing order must be kept and new appended: %v", got)
+	}
+	if got := names(mpB.ID); len(got) != 2 || got[0] != "m1" || got[1] != "m3" {
+		t.Errorf("mpB append: %v", got)
+	}
+
+	// 只保留 A：B 里移除 m3；m3 在 A 的顺序不变
+	onlyA := []int64{mpA.ID}
+	if err := s.UpdateModel(ctx, m3.ID, ModelUpdate{Name: "m3", MappingIDs: &onlyA}); err != nil {
+		t.Fatalf("UpdateModel unbind: %v", err)
+	}
+	if got := names(mpB.ID); len(got) != 1 || got[0] != "m1" {
+		t.Errorf("mpB remove: %v", got)
+	}
+	if got := names(mpA.ID); len(got) != 3 || got[0] != "m2" || got[1] != "m1" || got[2] != "m3" {
+		t.Errorf("mpA order must stay unchanged: %v", got)
 	}
 }
 
@@ -670,20 +776,24 @@ func TestMappingCRUDAndResolve(t *testing.T) {
 		t.Fatalf("ListMappings: %v %+v", err, list)
 	}
 
-	// 全量更新：改参数 + 整体替换绑定
-	if err := s.UpdateMapping(ctx, mp.ID, MappingInput{Name: "glm-5.3", ContextLength: ptrI64(200000), ModelIDs: []int64{m2.ID}}); err != nil {
+	// 全量更新：改参数 + 整体替换绑定（model_ids 顺序即新的尝试顺序）
+	if err := s.UpdateMapping(ctx, mp.ID, MappingInput{Name: "glm-5.3", ContextLength: ptrI64(200000), ModelIDs: []int64{m2.ID, m1.ID}}); err != nil {
 		t.Fatalf("UpdateMapping: %v", err)
 	}
 	list, _ = s.ListMappings(ctx)
-	if len(list[0].BoundModels) != 1 || list[0].BoundModels[0].ID != m2.ID {
+	if len(list[0].BoundModels) != 2 || list[0].BoundModels[0].ID != m2.ID || list[0].BoundModels[1].ID != m1.ID {
 		t.Errorf("bindings not replaced: %+v", list[0].BoundModels)
 	}
 	if list[0].ContextLength == nil || *list[0].ContextLength != 200000 || list[0].MaxOutputTokens != nil {
 		t.Errorf("params not updated: %+v", list[0])
 	}
-	// 重复的 model_ids 去重
-	if err := s.UpdateMapping(ctx, mp.ID, MappingInput{Name: "glm-5.3", ModelIDs: []int64{m2.ID, m2.ID}}); err != nil {
+	// 重复的 model_ids 去重（顺序取首次出现）
+	if err := s.UpdateMapping(ctx, mp.ID, MappingInput{Name: "glm-5.3", ModelIDs: []int64{m1.ID, m2.ID, m1.ID}}); err != nil {
 		t.Fatalf("UpdateMapping dup ids: %v", err)
+	}
+	list, _ = s.ListMappings(ctx)
+	if len(list[0].BoundModels) != 2 || list[0].BoundModels[0].ID != m1.ID || list[0].BoundModels[1].ID != m2.ID {
+		t.Errorf("dup ids order wrong: %+v", list[0].BoundModels)
 	}
 	// 不存在的映射 → ErrNotFound
 	if err := s.UpdateMapping(ctx, 9999, MappingInput{Name: "x"}); !errors.Is(err, ErrNotFound) {
@@ -728,15 +838,15 @@ func TestListMappingsWithEnabledModels(t *testing.T) {
 
 func ptrI64(v int64) *int64 { return &v }
 
-// 临时禁用只靠 disabled_until 判断：期内不可命中、绑定列表保留但沉到末尾，过期自动恢复。
+// 临时禁用只靠 disabled_until 判断：期内不可命中，绑定列表保留原位并带禁用期，过期自动恢复。
 func TestTempDisabledModel(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
 
-	high, _ := s.CreateChannel(ctx, Channel{Name: "high", Type: "openai", BaseURL: "http://high", APIKey: "k", Priority: 10})
-	low, _ := s.CreateChannel(ctx, Channel{Name: "low", Type: "openai", BaseURL: "http://low", APIKey: "k", Priority: 1})
-	mHigh, _ := s.CreateModel(ctx, high.ID, "glm-high")
-	mLow, _ := s.CreateModel(ctx, low.ID, "glm-low")
+	chA, _ := s.CreateChannel(ctx, Channel{Name: "a", Type: "openai", BaseURL: "http://a", APIKey: "k"})
+	chB, _ := s.CreateChannel(ctx, Channel{Name: "b", Type: "openai", BaseURL: "http://b", APIKey: "k"})
+	mHigh, _ := s.CreateModel(ctx, chA.ID, "glm-high")
+	mLow, _ := s.CreateModel(ctx, chB.ID, "glm-low")
 	mp, err := s.CreateMapping(ctx, MappingInput{Name: "glm-5.3", ModelIDs: []int64{mHigh.ID, mLow.ID}})
 	if err != nil {
 		t.Fatalf("CreateMapping: %v", err)
@@ -747,27 +857,28 @@ func TestTempDisabledModel(t *testing.T) {
 		t.Fatalf("SetModelDisabled: %v", err)
 	}
 
-	// 期内不可命中，只剩低优先级的那个
+	// 期内不可命中，只剩另一个模型
 	cands, _ := s.SelectModels(ctx, mp.ID)
 	if len(cands) != 1 || cands[0].ModelName != "glm-low" {
 		t.Fatalf("temp disabled model must be skipped: %+v", cands)
 	}
-	// 管理端绑定列表必须保留它，且排到启用渠道段的末尾
+	// 管理端绑定列表必须保留它，且停在原位（不因临时禁用挪到末尾）
 	list, _ := s.ListMappings(ctx)
 	if len(list) != 1 {
 		t.Fatalf("ListMappings: %+v", list)
 	}
 	bound := list[0].BoundModels
-	if len(bound) != 2 || bound[0].Name != "glm-low" || bound[1].Name != "glm-high" || bound[1].DisabledUntil != until {
-		t.Fatalf("bound list must keep temp disabled model at the end: %+v", bound)
+	if len(bound) != 2 || bound[0].Name != "glm-high" || bound[0].DisabledUntil != until ||
+		bound[1].Name != "glm-low" || bound[1].DisabledUntil != 0 {
+		t.Fatalf("bound list must keep temp disabled model in place: %+v", bound)
 	}
 
-	// 过期即自动恢复可命中，不需要任何清理动作
+	// 过期即自动恢复可命中，不需要任何清理动作；顺序仍按该映射的 sort_order
 	if err := s.SetModelDisabled(ctx, mHigh.ID, time.Now().UTC().Add(-time.Second).Unix()); err != nil {
 		t.Fatalf("SetModelDisabled: %v", err)
 	}
 	cands, _ = s.SelectModels(ctx, mp.ID)
-	if len(cands) != 2 || cands[0].Channel.Name != "high" {
+	if len(cands) != 2 || cands[0].Channel.Name != "a" || cands[1].Channel.Name != "b" {
 		t.Fatalf("expired disable must restore order: %+v", cands)
 	}
 

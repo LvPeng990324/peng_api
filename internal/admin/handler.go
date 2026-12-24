@@ -64,6 +64,7 @@ func (h *Handler) RegisterRoutes(r chi.Router) {
 				r.Get("/", h.data.listMappings)
 				r.Post("/", h.data.createMapping)
 				r.Put("/{id}", h.data.updateMapping)
+				r.Put("/{id}/models/order", h.data.reorderMappingModels)
 				r.Delete("/{id}", h.data.deleteMapping)
 			})
 			r.Route("/tokens", func(r chi.Router) {

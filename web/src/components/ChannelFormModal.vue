@@ -15,9 +15,6 @@
       <a-form-item v-if="quotaNeedsToken" label="访问令牌">
         <a-input v-model:value="form.quota_token" placeholder="额度接口鉴权用令牌，如 nap_xxx" />
       </a-form-item>
-      <a-form-item label="优先级（越大越优先）">
-        <a-input-number v-model:value="form.priority" :min="0" style="width: 100%" />
-      </a-form-item>
       <a-form-item label="备注"><a-input v-model:value="form.remark" placeholder="选填，如用途、供应商说明" /></a-form-item>
       <a-form-item><a-checkbox v-model:checked="form.enabled">启用</a-checkbox></a-form-item>
     </a-form>
@@ -36,7 +33,7 @@ const saving = ref(false)
 
 const emptyForm = () => ({
   id: null, name: '', base_url: '', api_key: '', quota_type: '', quota_token: '',
-  priority: 0, enabled: true, remark: '',
+  enabled: true, remark: '',
 })
 const form = reactive(emptyForm())
 
@@ -50,7 +47,7 @@ function show(c) {
     Object.assign(form, {
       id: c.id, name: c.name, base_url: c.base_url, api_key: c.api_key,
       quota_type: c.quota_type || '', quota_token: c.quota_token || '',
-      priority: c.priority, enabled: c.enabled, remark: c.remark,
+      enabled: c.enabled, remark: c.remark,
     })
   } else {
     Object.assign(form, emptyForm())

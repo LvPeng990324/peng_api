@@ -37,6 +37,9 @@
           >{{ opt.label }}</a-checkbox>
         </div>
         <p v-if="!modelGroups.length" class="dim">暂无模型实体，请先在渠道下创建模型</p>
+        <p v-else class="dim" style="margin-top: 4px">
+          新勾选的模型会追加到该映射尝试顺序的末尾；尝试顺序请在列表页「绑定模型数」弹窗里拖动调整。
+        </p>
       </a-form-item>
     </a-form>
   </a-modal>

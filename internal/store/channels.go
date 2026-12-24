@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// Channel 上游渠道：只提供连接信息与优先级，是模型实体的容器。
+// Channel 上游渠道：只提供连接信息，是模型实体的容器。
 // QuotaToken 只用于额度查询接口鉴权，与转发用的 APIKey 相互独立。
 type Channel struct {
 	ID         int64     `json:"id"`
@@ -16,7 +16,6 @@ type Channel struct {
 	BaseURL    string    `json:"base_url"`
 	APIKey     string    `json:"api_key"`
 	QuotaToken string    `json:"quota_token"`
-	Priority   int       `json:"priority"`
 	Enabled    bool      `json:"enabled"`
 	Remark     string    `json:"remark"`
 	CreatedAt  time.Time `json:"created_at"`
@@ -45,9 +44,9 @@ func (s *Store) CreateChannel(ctx context.Context, ch Channel) (*Channel, error)
 	}
 	now := time.Now().UTC()
 	res, err := s.db.ExecContext(ctx, `
-		INSERT INTO channels (name, type, quota_type, base_url, api_key, quota_token, priority, enabled, remark, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
-		ch.Name, ch.Type, ch.QuotaType, ch.BaseURL, ch.APIKey, ch.QuotaToken, ch.Priority, ch.Remark, now)
+		INSERT INTO channels (name, type, quota_type, base_url, api_key, quota_token, enabled, remark, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+		ch.Name, ch.Type, ch.QuotaType, ch.BaseURL, ch.APIKey, ch.QuotaToken, ch.Remark, now)
 	if err != nil {
 		return nil, err
 	}
@@ -62,9 +61,9 @@ func (s *Store) UpdateChannel(ctx context.Context, ch Channel) error {
 		ch.Type = "openai"
 	}
 	_, err := s.db.ExecContext(ctx, `
-		UPDATE channels SET name=?, type=?, quota_type=?, base_url=?, api_key=?, quota_token=?, priority=?, enabled=?, remark=?
+		UPDATE channels SET name=?, type=?, quota_type=?, base_url=?, api_key=?, quota_token=?, enabled=?, remark=?
 		WHERE id=?`,
-		ch.Name, ch.Type, ch.QuotaType, ch.BaseURL, ch.APIKey, ch.QuotaToken, ch.Priority, ch.Enabled, ch.Remark, ch.ID)
+		ch.Name, ch.Type, ch.QuotaType, ch.BaseURL, ch.APIKey, ch.QuotaToken, ch.Enabled, ch.Remark, ch.ID)
 	return err
 }
 
@@ -74,11 +73,11 @@ func (s *Store) DeleteChannel(ctx context.Context, id int64) error {
 }
 
 func (s *Store) GetChannel(ctx context.Context, id int64) (*Channel, error) {
-	const q = `SELECT id, name, type, quota_type, base_url, api_key, quota_token, priority, enabled, remark, created_at
+	const q = `SELECT id, name, type, quota_type, base_url, api_key, quota_token, enabled, remark, created_at
 		FROM channels WHERE id=?`
 	var c Channel
 	err := s.db.QueryRowContext(ctx, q, id).Scan(&c.ID, &c.Name, &c.Type, &c.QuotaType, &c.BaseURL, &c.APIKey, &c.QuotaToken,
-		&c.Priority, &c.Enabled, &c.Remark, &c.CreatedAt)
+		&c.Enabled, &c.Remark, &c.CreatedAt)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -89,7 +88,7 @@ func (s *Store) GetChannel(ctx context.Context, id int64) (*Channel, error) {
 }
 
 func (s *Store) ListChannels(ctx context.Context) ([]Channel, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name, type, quota_type, base_url, api_key, quota_token, priority, enabled,
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, type, quota_type, base_url, api_key, quota_token, enabled,
 		remark, created_at FROM channels ORDER BY id`)
 	if err != nil {
 		return nil, err
@@ -98,7 +97,7 @@ func (s *Store) ListChannels(ctx context.Context) ([]Channel, error) {
 	out := []Channel{}
 	for rows.Next() {
 		var c Channel
-		if err := rows.Scan(&c.ID, &c.Name, &c.Type, &c.QuotaType, &c.BaseURL, &c.APIKey, &c.QuotaToken, &c.Priority,
+		if err := rows.Scan(&c.ID, &c.Name, &c.Type, &c.QuotaType, &c.BaseURL, &c.APIKey, &c.QuotaToken,
 			&c.Enabled, &c.Remark, &c.CreatedAt); err != nil {
 			return nil, err
 		}
@@ -113,8 +112,8 @@ func (s *Store) SetChannelEnabled(ctx context.Context, id int64, enabled bool) e
 }
 
 // SelectModels 展开映射绑定的模型实体：仅启用渠道、且不在临时禁用期内，
-// 按渠道优先级 DESC、模型 id ASC 排序。临时禁用只看 disabled_until 是否已过期，
-// 没有额外的状态列，过期即自动恢复可命中。
+// 按该映射自己的排序值（sort_order ASC，同值按模型 id ASC）逐个尝试。
+// 临时禁用只看 disabled_until 是否已过期，没有额外的状态列，过期即自动恢复可命中。
 func (s *Store) SelectModels(ctx context.Context, mappingID int64) ([]Candidate, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT c.id, c.name, c.type, c.base_url, c.api_key, m.id, m.name
@@ -122,7 +121,7 @@ func (s *Store) SelectModels(ctx context.Context, mappingID int64) ([]Candidate,
 		JOIN models m ON m.id = mm.model_id
 		JOIN channels c ON c.id = m.channel_id
 		WHERE mm.mapping_id=? AND c.enabled=1 AND m.disabled_until <= ?
-		ORDER BY c.priority DESC, m.id ASC`, mappingID, nowUnix())
+		ORDER BY mm.sort_order ASC, m.id ASC`, mappingID, nowUnix())
 	if err != nil {
 		return nil, err
 	}

@@ -56,7 +56,7 @@ const tabLabel = computed(() => (tabs.find(t => t.key === store.tab) || {}).labe
 function onMenu({ key }) {
   if (key === '__logout') { logout(); return }
   store.tab = key
-  // 进页面就重拉该页依赖的数据：别的页面可能刚改过（如渠道优先级影响映射的尝试顺序），
+  // 进页面就重拉该页依赖的数据：别的页面可能刚改过（如模型映射里调整了尝试顺序），
   // 靠首屏缓存会显示旧数据。不 await，页面先切过去，数据回来自动重渲染。
   refreshTab(key)
   if (isNarrow()) siderCollapsed.value = true

@@ -184,7 +184,7 @@ func (s *Store) UpdateModel(ctx context.Context, id int64, in ModelUpdate) error
 		return ErrNotFound
 	}
 	if in.MappingIDs != nil {
-		if err := replaceBindings(ctx, tx, "model_id", id, "mapping_id", *in.MappingIDs); err != nil {
+		if err := replaceModelMappings(ctx, tx, id, *in.MappingIDs); err != nil {
 			return err
 		}
 	}

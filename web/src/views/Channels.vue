@@ -1,7 +1,7 @@
 <template>
 <div class="page-card">
   <div class="page-bar">
-    <span class="dim">已停用的渠道排在最后；其余按优先级排序（大在前）</span>
+    <span class="dim">已停用的渠道排在最后</span>
     <a-button type="primary" @click="formModal.show(null)">新建渠道</a-button>
   </div>
 
@@ -100,7 +100,6 @@ const columns = [
   { title: '名称', dataIndex: 'name', key: 'name' },
   { title: '额度', key: 'quota', width: 140 },
   { title: '地址', key: 'base_url' },
-  { title: '优先级', dataIndex: 'priority', width: 80 },
   { title: '模型数', key: 'models', width: 80 },
   { title: '状态', key: 'enabled', width: 90, className: 'col-status' },
   { title: '操作', key: 'ops', width: 260 },

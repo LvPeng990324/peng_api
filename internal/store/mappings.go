@@ -7,14 +7,13 @@ import (
 	"time"
 )
 
-// BoundModel 映射绑定的一个模型实体（附渠道名/优先级/启用状态，供管理端按真实调用顺序展示）
+// BoundModel 映射绑定的一个模型实体（附渠道名/启用状态，供管理端按该映射自己的顺序展示）
 type BoundModel struct {
-	ID              int64  `json:"id"`
-	Name            string `json:"name"`
-	ChannelName     string `json:"channel_name"`
-	ChannelPriority int    `json:"channel_priority"`
-	ChannelEnabled  bool   `json:"channel_enabled"`
-	DisabledUntil   int64  `json:"disabled_until"` // 临时禁用过期时间（unix 秒），0 表示未禁用
+	ID             int64  `json:"id"`
+	Name           string `json:"name"`
+	ChannelName    string `json:"channel_name"`
+	ChannelEnabled bool   `json:"channel_enabled"`
+	DisabledUntil  int64  `json:"disabled_until"` // 临时禁用过期时间（unix 秒），0 表示未禁用
 }
 
 // OverrideRule 是条件覆盖在请求体里的判定逻辑：请求体同名字段的值「等于 When」时，才改写为 Set。
@@ -135,7 +134,7 @@ func (s *Store) CreateMapping(ctx context.Context, in MappingInput) (*Mapping, e
 		return nil, classifyConstraintErr(err)
 	}
 	id, _ := res.LastInsertId()
-	if err := replaceBindings(ctx, tx, "mapping_id", id, "model_id", in.ModelIDs); err != nil {
+	if err := replaceMappingModels(ctx, tx, id, in.ModelIDs); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -169,7 +168,58 @@ func (s *Store) UpdateMapping(ctx context.Context, id int64, in MappingInput) er
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	if err := replaceBindings(ctx, tx, "mapping_id", id, "model_id", in.ModelIDs); err != nil {
+	if err := replaceMappingModels(ctx, tx, id, in.ModelIDs); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ReorderMappingModels 按传入顺序重写该映射下绑定模型的 sort_order（拖拽排序用）。
+// model_ids 必须是当前绑定集合的一个排列（不增、不减、不重复），否则返回 ErrInvalidReference；
+// 映射不存在返回 ErrNotFound，两种情况都不改动任何数据。
+func (s *Store) ReorderMappingModels(ctx context.Context, mappingID int64, modelIDs []int64) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var exists int64
+	err = tx.QueryRowContext(ctx, `SELECT id FROM model_mappings WHERE id=?`, mappingID).Scan(&exists)
+	if err == sql.ErrNoRows {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT model_id FROM model_mapping_models WHERE mapping_id=?`, mappingID)
+	if err != nil {
+		return err
+	}
+	current := map[int64]bool{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		current[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	if len(modelIDs) != len(current) {
+		return ErrInvalidReference
+	}
+	seen := make(map[int64]bool, len(modelIDs))
+	for _, id := range modelIDs {
+		if !current[id] || seen[id] {
+			return ErrInvalidReference
+		}
+		seen[id] = true
+	}
+	if err := replaceMappingModels(ctx, tx, mappingID, modelIDs); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -227,19 +277,18 @@ func (s *Store) ListMappings(ctx context.Context) ([]Mapping, error) {
 	return out, nil
 }
 
-// boundModelsOf 返回管理端展示用的绑定列表，顺序与 SelectModels 的真实调用顺序对齐：
-// 启用渠道里未临时禁用者按优先级 DESC、模型 id ASC，临时禁用的模型沉到启用渠道段的末尾，
-// 禁用渠道的模型仍排在最末尾。
-// 注意：这里不能过滤禁用渠道或临时禁用的模型——编辑映射时 model_ids 由该列表生成并整体替换，
-// 过滤会导致用户在编辑页保存时误删绑定。
+// boundModelsOf 返回管理端展示用的绑定列表，顺序即该映射自己的尝试顺序
+// （sort_order ASC、同值按模型 id ASC，与 SelectModels 同口径）。
+// 禁用渠道或临时禁用的模型仍保留在列表原位并带状态字段：
+// 编辑映射时 model_ids 由该列表生成并整体替换，拖拽排序也依赖完整列表，不能剔除。
 func (s *Store) boundModelsOf(ctx context.Context, mappingID int64) ([]BoundModel, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT m.id, m.name, c.name, c.priority, c.enabled, m.disabled_until
+		SELECT m.id, m.name, c.name, c.enabled, m.disabled_until
 		FROM model_mapping_models mm
 		JOIN models m ON m.id = mm.model_id
 		JOIN channels c ON c.id = m.channel_id
 		WHERE mm.mapping_id=?
-		ORDER BY c.enabled DESC, (m.disabled_until > ?) ASC, c.priority DESC, m.id ASC`, mappingID, nowUnix())
+		ORDER BY mm.sort_order ASC, m.id ASC`, mappingID)
 	if err != nil {
 		return nil, err
 	}
@@ -247,7 +296,7 @@ func (s *Store) boundModelsOf(ctx context.Context, mappingID int64) ([]BoundMode
 	out := []BoundModel{}
 	for rows.Next() {
 		var b BoundModel
-		if err := rows.Scan(&b.ID, &b.Name, &b.ChannelName, &b.ChannelPriority, &b.ChannelEnabled, &b.DisabledUntil); err != nil {
+		if err := rows.Scan(&b.ID, &b.Name, &b.ChannelName, &b.ChannelEnabled, &b.DisabledUntil); err != nil {
 			return nil, err
 		}
 		out = append(out, b)
