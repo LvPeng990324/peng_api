@@ -35,8 +35,18 @@ func (p *OpenAI) endpoint(ep Endpoint, path string) string {
 }
 
 func (p *OpenAI) Chat(ctx context.Context, ep Endpoint, req ChatRequest) (Result, error) {
+	return p.post(ctx, ep, "/chat/completions", req)
+}
+
+func (p *OpenAI) Responses(ctx context.Context, ep Endpoint, req ChatRequest) (Result, error) {
+	return p.post(ctx, ep, "/responses", req)
+}
+
+// post 是 Chat 与 Responses 的共用传输：两者请求格式不同，但 HTTP 收发、
+// 整体超时与流式首字节超时逻辑完全一致，只差路径。
+func (p *OpenAI) post(ctx context.Context, ep Endpoint, path string, req ChatRequest) (Result, error) {
 	r, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		p.endpoint(ep, "/chat/completions"), bytes.NewReader(req.Body))
+		p.endpoint(ep, path), bytes.NewReader(req.Body))
 	if err != nil {
 		return Result{}, err
 	}

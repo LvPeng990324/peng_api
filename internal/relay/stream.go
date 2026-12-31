@@ -18,6 +18,47 @@ const progressInterval = time.Second
 // doneSentinel 是 OpenAI SSE 的流结束标记载荷。
 var doneSentinel = []byte("[DONE]")
 
+// sseProcessor 把上游 SSE 行转换为写给客户端的行，并在旁路维护结束判定、
+// 用量与近似进度。chat 透传 / 原生 Responses 透传 / 翻译成 Responses 三种
+// 流式路径共用同一套收口逻辑，差异只在处理器实现。
+type sseProcessor interface {
+	// Process 消费一行上游 SSE，返回要写给客户端的字节（可为 nil）。
+	Process(line []byte) []byte
+	// Done 报告是否已读到协议结束标记，读到后停止读流。
+	Done() bool
+	// Finalize 在上游直接 EOF（没有结束标记）时补齐收尾字节。
+	Finalize() []byte
+	Usage() (prompt, completion, cacheHit *int)
+	// Progress 是近似已输出 token 数（chunk 计数）。
+	Progress() int
+	// Failure 返回协议内错误（如 response.failed 事件），空串表示正常。
+	Failure() string
+}
+
+// chatPassthroughProcessor 是 chat 流原样透传的处理器。
+type chatPassthroughProcessor struct {
+	acc      bytes.Buffer
+	progress int
+	done     bool
+}
+
+func (p *chatPassthroughProcessor) Process(line []byte) []byte {
+	p.acc.Write(line)
+	p.progress += countStreamDelta(line)
+	if isDoneSSELine(line) {
+		p.done = true
+	}
+	return line
+}
+
+func (p *chatPassthroughProcessor) Done() bool       { return p.done }
+func (p *chatPassthroughProcessor) Finalize() []byte { return nil }
+func (p *chatPassthroughProcessor) Progress() int    { return p.progress }
+func (p *chatPassthroughProcessor) Failure() string  { return "" }
+func (p *chatPassthroughProcessor) Usage() (prompt, completion, cacheHit *int) {
+	return parseUsageSSE(p.acc.String())
+}
+
 // 透传上游 SSE 到客户端，累积全文并回填 entry；日志由调用方统一落盘。
 // 写出响应头后无法降级：客户端断开/上游断流都只影响日志，不再尝试下一模型。
 func finishStream(ctx context.Context, w http.ResponseWriter, src io.ReadCloser, entry *store.LogEntry, start time.Time) {
@@ -28,14 +69,19 @@ func finishStream(ctx context.Context, w http.ResponseWriter, src io.ReadCloser,
 // 循环内按 progressInterval 节流，收口时再报一次最终值（短流也有值）。
 //
 // 收口规则：
-//   - 读到 data: [DONE] 立即收口 success 并停止读流。这是协议约定的结束标记，
+//   - 读到协议结束标记立即收口 success 并停止读流。这是协议约定的结束标记，
 //     客户端（SDK）收到后往往直接关连接，继续 read 只会拿到 context canceled，
 //     把已经完整交付的一次调用误记成 failed；
-//   - 读流返回 io.EOF 记 success（上游不带 [DONE] 直接关流的情况）；
+//   - 读流返回 io.EOF（上游不带结束标记直接关流）记 success，并先让处理器补齐收尾事件；
 //   - 其余读错误按 ctx 归因：ctx 已取消 = 下游客户端中途断开（client aborted mid-stream），
 //     否则 = 上游断流（stream interrupted）；
-//   - 写客户端失败记 client disconnected。
+//   - 写客户端失败记 client disconnected；
+//   - 处理器报告协议内错误（如 response.failed）记 failed。
 func finishStreamWithProgress(ctx context.Context, w http.ResponseWriter, src io.ReadCloser, entry *store.LogEntry, start time.Time, onProgress func(int)) {
+	streamWithProcessor(ctx, w, src, entry, start, onProgress, &chatPassthroughProcessor{})
+}
+
+func streamWithProcessor(ctx context.Context, w http.ResponseWriter, src io.ReadCloser, entry *store.LogEntry, start time.Time, onProgress func(int), proc sseProcessor) {
 	defer src.Close()
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -43,7 +89,6 @@ func finishStreamWithProgress(ctx context.Context, w http.ResponseWriter, src io
 	w.WriteHeader(http.StatusOK)
 
 	var acc bytes.Buffer
-	deltaCount := 0
 	lastReport := time.Now() // 从首字开始计时，避免第一个 chunk 就上报一个极小的值
 	// complete 是唯一的收口：回填总耗时、状态、响应体与用量，并上报最终近似值。
 	complete := func(status, errMsg string) {
@@ -52,10 +97,10 @@ func finishStreamWithProgress(ctx context.Context, w http.ResponseWriter, src io
 		entry.Error = errMsg
 		entry.ResponseBody = acc.String()
 		if status == store.LogStatusSuccess {
-			entry.PromptTokens, entry.CompletionTokens, entry.PromptCacheHitTokens = parseUsageSSE(acc.String())
+			entry.PromptTokens, entry.CompletionTokens, entry.PromptCacheHitTokens = proc.Usage()
 		}
 		if onProgress != nil {
-			onProgress(deltaCount)
+			onProgress(proc.Progress())
 		}
 	}
 
@@ -65,25 +110,36 @@ func finishStreamWithProgress(ctx context.Context, w http.ResponseWriter, src io
 		return
 	}
 
+	writeOut := func(out []byte) bool {
+		if len(out) == 0 {
+			return true
+		}
+		if _, werr := w.Write(out); werr != nil {
+			complete(store.LogStatusFailed, "client disconnected: "+werr.Error())
+			return false
+		}
+		flusher.Flush()
+		acc.Write(out)
+		if onProgress != nil && time.Since(lastReport) >= progressInterval {
+			onProgress(proc.Progress())
+			lastReport = time.Now()
+		}
+		return true
+	}
+
 	reader := bufio.NewReaderSize(src, 64<<10)
 	for {
 		line, err := reader.ReadBytes('\n')
 		if len(line) > 0 {
-			if _, werr := w.Write(line); werr != nil {
-				complete(store.LogStatusFailed, "client disconnected: "+werr.Error())
+			if !writeOut(proc.Process(line)) {
 				return
 			}
-			flusher.Flush()
-			acc.Write(line)
-			if onProgress != nil {
-				deltaCount += countStreamDelta(line)
-				if time.Since(lastReport) >= progressInterval {
-					onProgress(deltaCount)
-					lastReport = time.Now()
+			if proc.Done() {
+				if f := proc.Failure(); f != "" {
+					complete(store.LogStatusFailed, f)
+				} else {
+					complete(store.LogStatusSuccess, "")
 				}
-			}
-			if isDoneSSELine(line) {
-				complete(store.LogStatusSuccess, "")
 				return
 			}
 		}
@@ -92,7 +148,17 @@ func finishStreamWithProgress(ctx context.Context, w http.ResponseWriter, src io
 		}
 		switch {
 		case err == io.EOF:
-			complete(store.LogStatusSuccess, "")
+			// 上游没给结束标记直接关流：处理器可能还有收尾事件要发给客户端
+			if tail := proc.Finalize(); len(tail) > 0 {
+				if !writeOut(tail) {
+					return
+				}
+			}
+			if f := proc.Failure(); f != "" {
+				complete(store.LogStatusFailed, f)
+			} else {
+				complete(store.LogStatusSuccess, "")
+			}
 		case ctx.Err() != nil:
 			complete(store.LogStatusFailed, "client aborted mid-stream")
 		default:

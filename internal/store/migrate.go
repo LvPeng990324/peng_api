@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS channels (
   base_url TEXT NOT NULL,
   api_key TEXT NOT NULL,
   quota_token TEXT NOT NULL DEFAULT '',
+  native_responses INTEGER NOT NULL DEFAULT 0,
   enabled INTEGER NOT NULL DEFAULT 1,
   remark TEXT NOT NULL DEFAULT '',
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP
@@ -88,6 +89,7 @@ var addedColumns = []struct{ table, column, ddl string }{
 	{"channels", "quota_type", "TEXT NOT NULL DEFAULT ''"},
 	{"channels", "quota_token", "TEXT NOT NULL DEFAULT ''"},
 	{"channels", "remark", "TEXT NOT NULL DEFAULT ''"},
+	{"channels", "native_responses", "INTEGER NOT NULL DEFAULT 0"},
 	{"models", "disabled_until", "INTEGER NOT NULL DEFAULT 0"},
 	{"request_logs", "prompt_cache_hit_tokens", "INTEGER"},
 	{"request_logs", "agent", "TEXT NOT NULL DEFAULT ''"},

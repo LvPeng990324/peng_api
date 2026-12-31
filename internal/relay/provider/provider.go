@@ -41,6 +41,9 @@ type UpstreamModel struct {
 type Provider interface {
 	Name() string
 	Chat(ctx context.Context, ep Endpoint, req ChatRequest) (Result, error)
+	// Responses 打上游原生 /responses（仅渠道声明 native_responses 时使用），
+	// 请求体是 Responses 协议原文，结果按 SSE 或 JSON 原样返回。
+	Responses(ctx context.Context, ep Endpoint, req ChatRequest) (Result, error)
 	ListModels(ctx context.Context, ep Endpoint) ([]UpstreamModel, error)
 }
 

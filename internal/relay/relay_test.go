@@ -256,6 +256,7 @@ func newTestEnvAutoDisable(t *testing.T, fbTimeout, autoDisable time.Duration) *
 	r.Route("/v1", func(r chi.Router) {
 		r.Use(auth.Bearer(st))
 		r.Post("/chat/completions", engine.ChatCompletions)
+		r.Post("/responses", engine.Responses)
 		r.Get("/models", engine.Models)
 	})
 	srv := httptest.NewServer(r)
@@ -298,6 +299,27 @@ func (e *testEnv) chat(t *testing.T, body string) *http.Response {
 		t.Fatalf("chat request: %v", err)
 	}
 	return resp
+}
+
+func (e *testEnv) responses(t *testing.T, body string) *http.Response {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodPost, e.client.URL+"/v1/responses", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+e.tok.Token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("responses request: %v", err)
+	}
+	return resp
+}
+
+// markNative 把渠道标记为原生支持 Responses API。
+func (e *testEnv) markNative(t *testing.T, ch *store.Channel) {
+	t.Helper()
+	ch.NativeResponses = true
+	if err := e.st.UpdateChannel(context.Background(), *ch); err != nil {
+		t.Fatalf("UpdateChannel: %v", err)
+	}
 }
 
 func readBody(t *testing.T, resp *http.Response) string {

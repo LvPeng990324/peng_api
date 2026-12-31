@@ -6,6 +6,10 @@
         <a-input v-model:value="form.base_url" placeholder="https://api.example.com/v1" />
       </a-form-item>
       <a-form-item label="API Key"><a-input v-model:value="form.api_key" /></a-form-item>
+      <a-form-item>
+        <a-checkbox v-model:checked="form.native_responses">上游原生支持 Responses API</a-checkbox>
+        <div class="dim">勾选后 /v1/responses 原样透传到上游 /responses；不勾则翻译成 Chat Completions 发出</div>
+      </a-form-item>
       <a-form-item label="额度类型">
         <a-select v-model:value="form.quota_type">
           <a-select-option value="">无</a-select-option>
@@ -33,7 +37,7 @@ const saving = ref(false)
 
 const emptyForm = () => ({
   id: null, name: '', base_url: '', api_key: '', quota_type: '', quota_token: '',
-  enabled: true, remark: '',
+  native_responses: false, enabled: true, remark: '',
 })
 const form = reactive(emptyForm())
 
@@ -47,7 +51,7 @@ function show(c) {
     Object.assign(form, {
       id: c.id, name: c.name, base_url: c.base_url, api_key: c.api_key,
       quota_type: c.quota_type || '', quota_token: c.quota_token || '',
-      enabled: c.enabled, remark: c.remark,
+      native_responses: !!c.native_responses, enabled: c.enabled, remark: c.remark,
     })
   } else {
     Object.assign(form, emptyForm())

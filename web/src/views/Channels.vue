@@ -59,6 +59,11 @@
       <template v-else-if="column.key === 'models'">
         <a class="td-link" @click="modelsModal.show(c)">{{ channelModels(c).length }}</a>
       </template>
+      <template v-else-if="column.key === 'native_responses'">
+        <a-tag :color="c.native_responses ? 'blue' : 'default'">
+          {{ c.native_responses ? '原生' : '翻译' }}
+        </a-tag>
+      </template>
       <template v-else-if="column.key === 'enabled'">
         <a-tag :color="c.enabled ? 'success' : 'default'">{{ c.enabled ? '正常' : '已停用' }}</a-tag>
       </template>
@@ -101,6 +106,7 @@ const columns = [
   { title: '额度', key: 'quota', width: 140 },
   { title: '地址', key: 'base_url' },
   { title: '模型数', key: 'models', width: 80 },
+  { title: 'Responses', key: 'native_responses', width: 100 },
   { title: '状态', key: 'enabled', width: 90, className: 'col-status' },
   { title: '操作', key: 'ops', width: 260 },
 ]

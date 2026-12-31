@@ -243,3 +243,24 @@ func TestOpenAIChatStreamClientCancel(t *testing.T) {
 		t.Fatal("cancelled ctx must produce error")
 	}
 }
+
+func TestOpenAIResponsesPath(t *testing.T) {
+	var gotPath, gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotAuth = r.Header.Get("Authorization")
+		io.WriteString(w, `{"object":"response","status":"completed"}`)
+	}))
+	defer srv.Close()
+
+	p := NewOpenAI(testClient(), 5*time.Second, time.Second)
+	res, err := p.Responses(context.Background(), testEndpoint(srv.URL), ChatRequest{
+		Model: "m", Body: []byte(`{"model":"m","input":"hi"}`),
+	})
+	if err != nil {
+		t.Fatalf("Responses: %v", err)
+	}
+	if res.HTTPStatus != 200 || gotPath != "/responses" || gotAuth != "Bearer upkey" {
+		t.Errorf("path=%q auth=%q status=%d", gotPath, gotAuth, res.HTTPStatus)
+	}
+}

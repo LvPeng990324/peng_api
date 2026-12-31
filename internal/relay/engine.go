@@ -10,6 +10,7 @@ import (
 
 	"pengapi/internal/httpx"
 	"pengapi/internal/relay/provider"
+	"pengapi/internal/relay/responses"
 	"pengapi/internal/store"
 )
 
@@ -76,7 +77,7 @@ type dispatch struct {
 	tok        *store.Token
 	mapping    *store.Mapping
 	candidates []store.Candidate
-	req        *requestBody
+	surface    surface
 	requestID  string
 	agent      string
 	failures   []string
@@ -89,7 +90,7 @@ type attemptResult struct {
 }
 
 func (e *Engine) run(d *dispatch) {
-	d.req.applyOverrides(d.mapping.ParameterOverrides)
+	d.surface.applyOverrides(d.mapping.ParameterOverrides)
 	for i, cand := range d.candidates {
 		result := e.tryCandidate(d, i, cand)
 		if result.failure != "" {
@@ -111,17 +112,19 @@ func (e *Engine) tryCandidate(d *dispatch, attempt int, cand store.Candidate) at
 	if !ok {
 		return attemptResult{failure: fmt.Sprintf("%s: unknown channel type %q", cand.Channel.Name, cand.Channel.Type)}
 	}
-	reqBody, err := d.req.bytesFor(cand.ModelName)
+	prepared, err := d.surface.attempt(cand)
 	if err != nil {
 		httpx.OpenAIError(d.w, http.StatusBadRequest, "invalid request body")
 		return attemptResult{done: true}
 	}
+	reqBody := prepared.body
+	stream := d.surface.isStream()
 	entry := store.LogEntry{
 		RequestID: d.requestID, Attempt: attempt + 1,
 		TokenID: &d.tok.ID, TokenName: d.tok.Name, Agent: d.agent,
-		ModelRequested: d.req.model, ModelCanonical: d.mapping.Name, ModelActual: cand.ModelName,
+		ModelRequested: d.surface.modelName(), ModelCanonical: d.mapping.Name, ModelActual: cand.ModelName,
 		ChannelID: &cand.Channel.ID, ChannelName: cand.Channel.Name,
-		Stream: d.req.isStream(), RequestBody: string(reqBody),
+		Stream: stream, RequestBody: string(reqBody),
 		CreatedAt: time.Now().UTC(),
 	}
 	key := e.store.BeginAttempt(store.NewActiveAttempt(entry))
@@ -129,9 +132,13 @@ func (e *Engine) tryCandidate(d *dispatch, attempt int, cand store.Candidate) at
 
 	start := time.Now()
 	ep := provider.Endpoint{BaseURL: cand.Channel.BaseURL, APIKey: cand.Channel.APIKey}
-	res, err := p.Chat(d.r.Context(), ep, provider.ChatRequest{
-		Model: cand.ModelName, Body: reqBody, Stream: d.req.isStream(),
-	})
+	upReq := provider.ChatRequest{Model: cand.ModelName, Body: reqBody, Stream: stream}
+	var res provider.Result
+	if prepared.mode == modeNative {
+		res, err = p.Responses(d.r.Context(), ep, upReq)
+	} else {
+		res, err = p.Chat(d.r.Context(), ep, upReq)
+	}
 	entry.LatencyMS = time.Since(start).Milliseconds()
 
 	if err != nil {
@@ -139,16 +146,71 @@ func (e *Engine) tryCandidate(d *dispatch, attempt int, cand store.Candidate) at
 	}
 	entry.HTTPStatus = &res.HTTPStatus
 	if res.OK() {
-		if d.req.isStream() {
-			// p.Chat 返回即收到上游响应头，此刻耗时即首字耗时。
+		if stream {
+			// p.Chat/p.Responses 返回即收到上游响应头，此刻耗时即首字耗时。
 			entry.FirstByteMS = entry.LatencyMS
-			finishStreamWithProgress(d.r.Context(), d.w, res.Stream, &entry, start, e.progressReporter(key))
+			proc := streamProcessor(prepared.mode, d.surface.modelName())
+			streamWithProcessor(d.r.Context(), d.w, res.Stream, &entry, start, e.progressReporter(key), proc)
 			return attemptResult{done: true}
 		}
-		writeSuccess(d.w, &entry, res)
+		switch prepared.mode {
+		case modeNative:
+			writeNativeResponsesSuccess(d.w, &entry, res)
+		case modeTranslated:
+			return e.writeTranslatedSuccess(d, cand, &entry, res)
+		default:
+			writeSuccess(d.w, &entry, res)
+		}
 		return attemptResult{done: true}
 	}
 	return e.failover(cand, httpFailure(d.w, &entry, cand, res))
+}
+
+// streamProcessor 按本次尝试的协议模式选择流式处理器：
+// chat 透传、原生 Responses 透传、chat→Responses 事件翻译。
+func streamProcessor(mode responseMode, model string) sseProcessor {
+	switch mode {
+	case modeNative:
+		return &responses.NativeStreamProcessor{}
+	case modeTranslated:
+		return responses.NewStreamTranslator(model)
+	default:
+		return &chatPassthroughProcessor{}
+	}
+}
+
+// writeTranslatedSuccess 把 chat 非流式响应翻译成 Responses 对象再返回。
+// 上游 2xx 但响应体无法解析时按可降级失败处理（上游返回了坏数据）。
+func (e *Engine) writeTranslatedSuccess(d *dispatch, cand store.Candidate, entry *store.LogEntry, res provider.Result) attemptResult {
+	out, err := responses.TranslateResponse(res.Body, d.surface.modelName())
+	if err != nil {
+		entry.ResponseBody = string(res.Body)
+		entry.Status = store.LogStatusFailed
+		entry.Error = "translate response: " + err.Error()
+		return e.failover(cand, attemptResult{failure: cand.Channel.Name + ": translate response: " + err.Error()})
+	}
+	w := d.w
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(res.HTTPStatus)
+	w.Write(out)
+	entry.Status = store.LogStatusSuccess
+	entry.ResponseBody = string(out)
+	entry.PromptTokens, entry.CompletionTokens, entry.PromptCacheHitTokens = responses.ParseUsage(out)
+	return attemptResult{done: true}
+}
+
+// writeNativeResponsesSuccess 处理原生 Responses 非流式响应：原样透传，按 Responses 口径解析 usage。
+func writeNativeResponsesSuccess(w http.ResponseWriter, entry *store.LogEntry, res provider.Result) {
+	ct := res.Header.Get("Content-Type")
+	if ct == "" {
+		ct = "application/json"
+	}
+	w.Header().Set("Content-Type", ct)
+	w.WriteHeader(res.HTTPStatus)
+	w.Write(res.Body)
+	entry.Status = store.LogStatusSuccess
+	entry.ResponseBody = string(res.Body)
+	entry.PromptTokens, entry.CompletionTokens, entry.PromptCacheHitTokens = responses.ParseUsage(res.Body)
 }
 
 func transportFailure(ctx context.Context, entry *store.LogEntry, cand store.Candidate, err error) attemptResult {

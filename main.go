@@ -36,6 +36,7 @@ func buildHandler(st *store.Store, engine *relay.Engine, adminH *admin.Handler) 
 	r.Route("/v1", func(r chi.Router) {
 		r.Use(auth.Bearer(st))
 		r.Post("/chat/completions", engine.ChatCompletions)
+		r.Post("/responses", engine.Responses)
 		r.Get("/models", engine.Models)
 	})
 	adminH.RegisterRoutes(r)

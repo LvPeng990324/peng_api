@@ -753,10 +753,17 @@ func TestFetchModelsAndAddChannelModels(t *testing.T) {
 }
 
 func TestChannelConnectivityTest(t *testing.T) {
-	var gotBody string
+	var gotChatBody, gotRespBody string
+	var gotPaths []string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
-		gotBody = string(b)
+		gotPaths = append(gotPaths, r.URL.Path)
+		if r.URL.Path == "/responses" {
+			gotRespBody = string(b)
+			io.WriteString(w, `{"object":"response","output_text":"pong-native"}`)
+			return
+		}
+		gotChatBody = string(b)
 		io.WriteString(w, `{"choices":[{"message":{"content":"pong"}}]}`)
 	}))
 	defer upstream.Close()
@@ -773,20 +780,44 @@ func TestChannelConnectivityTest(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("test: %d %v", resp.StatusCode, v)
 	}
-	if v["success"] != true || v["http_status"].(float64) != 200 {
-		t.Errorf("test result: %v", v)
+	results, _ := v["results"].(map[string]any)
+	chatRes, _ := results["chat"].(map[string]any)
+	respRes, _ := results["responses"].(map[string]any)
+	if chatRes == nil || respRes == nil {
+		t.Fatalf("results should contain chat and responses: %v", v)
 	}
-	reqBody := v["request_body"].(string)
+	if chatRes["success"] != true || chatRes["http_status"].(float64) != 200 {
+		t.Errorf("chat result: %v", chatRes)
+	}
+	if respRes["success"] != true || respRes["http_status"].(float64) != 200 {
+		t.Errorf("responses result: %v", respRes)
+	}
+	reqBody := chatRes["request_body"].(string)
 	for _, want := range []string{`"model":"cheap-model"`, `"role":"system"`, `"content":"be brief"`, `"role":"user"`, `"content":"ping"`} {
 		if !strings.Contains(reqBody, want) {
-			t.Errorf("request body missing %s: %s", want, reqBody)
+			t.Errorf("chat request body missing %s: %s", want, reqBody)
 		}
 	}
-	if !strings.Contains(v["response_body"].(string), "pong") {
-		t.Errorf("response body: %v", v)
+	if !strings.Contains(chatRes["response_body"].(string), "pong") {
+		t.Errorf("chat response body: %v", chatRes)
 	}
-	if gotBody != reqBody {
-		t.Errorf("upstream got %s, want %s", gotBody, reqBody)
+	if gotChatBody != reqBody {
+		t.Errorf("upstream got %s, want %s", gotChatBody, reqBody)
+	}
+	respReqBody := respRes["request_body"].(string)
+	for _, want := range []string{`"model":"cheap-model"`, `"instructions":"be brief"`, `"input":"ping"`, `"stream":false`} {
+		if !strings.Contains(respReqBody, want) {
+			t.Errorf("responses request body missing %s: %s", want, respReqBody)
+		}
+	}
+	if gotRespBody != respReqBody {
+		t.Errorf("upstream responses got %s, want %s", gotRespBody, respReqBody)
+	}
+	if !strings.Contains(respRes["response_body"].(string), "pong-native") {
+		t.Errorf("responses response body: %v", respRes)
+	}
+	if len(gotPaths) != 2 || gotPaths[0] != "/chat/completions" || gotPaths[1] != "/responses" {
+		t.Errorf("probe paths = %v", gotPaths)
 	}
 
 	// 不写日志
@@ -795,12 +826,18 @@ func TestChannelConnectivityTest(t *testing.T) {
 		t.Error("ping must not write request_logs")
 	}
 
-	// 系统提示词留空 → 只发 user 消息
+	// 系统提示词留空 → chat 只发 user 消息，responses 不带 instructions
 	resp = env.call(t, http.MethodPost, "/api/channels/"+itoa(chID)+"/test",
 		`{"model":"cheap-model","system_prompt":"  ","user_prompt":"hi"}`)
-	v = readJSON(t, resp)
-	if resp.StatusCode != 200 || strings.Contains(v["request_body"].(string), `"system"`) {
-		t.Errorf("empty system prompt should not add system message: %d %v", resp.StatusCode, v)
+	readJSON(t, resp)
+	if resp.StatusCode != 200 {
+		t.Fatalf("empty system prompt: %d", resp.StatusCode)
+	}
+	if strings.Contains(gotChatBody, `"system"`) {
+		t.Errorf("empty system prompt should not add system message: %s", gotChatBody)
+	}
+	if strings.Contains(gotRespBody, `"instructions"`) {
+		t.Errorf("empty system prompt should not add instructions: %s", gotRespBody)
 	}
 
 	// 缺 model / 缺 user_prompt / 模型不属于该渠道 → 400
@@ -814,6 +851,71 @@ func TestChannelConnectivityTest(t *testing.T) {
 		if resp.StatusCode != 400 {
 			t.Errorf("bad test body %s: %d", bad, resp.StatusCode)
 		}
+	}
+}
+
+func TestChannelConnectivityTestFormatFailureIsolated(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/responses" {
+			w.WriteHeader(404)
+			io.WriteString(w, `{"error":"not found"}`)
+			return
+		}
+		io.WriteString(w, `{"choices":[{"message":{"content":"pong"}}]}`)
+	}))
+	defer upstream.Close()
+
+	env := newAdminEnv(t)
+	chID := env.createChannel(t, "up", upstream.URL)
+	resp := env.call(t, http.MethodPost, "/api/channels/"+itoa(chID)+"/models", `{"names":["m"]}`)
+	readJSON(t, resp)
+
+	resp = env.call(t, http.MethodPost, "/api/channels/"+itoa(chID)+"/test",
+		`{"model":"m","user_prompt":"ping"}`)
+	v := readJSON(t, resp)
+	if resp.StatusCode != 200 {
+		t.Fatalf("test: %d %v", resp.StatusCode, v)
+	}
+	results := v["results"].(map[string]any)
+	chatRes := results["chat"].(map[string]any)
+	respRes := results["responses"].(map[string]any)
+	if chatRes["success"] != true {
+		t.Errorf("chat should succeed independently: %v", chatRes)
+	}
+	if respRes["success"] != false || respRes["http_status"].(float64) != 404 ||
+		!strings.Contains(respRes["error"].(string), "404") {
+		t.Errorf("responses probe failure should be reported: %v", respRes)
+	}
+	if !strings.Contains(respRes["response_body"].(string), "not found") {
+		t.Errorf("responses failure body should be preserved: %v", respRes)
+	}
+}
+
+func TestChannelsNativeResponsesField(t *testing.T) {
+	env := newAdminEnv(t)
+	resp := env.call(t, http.MethodPost, "/api/channels",
+		`{"name":"n","base_url":"http://x","api_key":"k","native_responses":true}`)
+	v := readJSON(t, resp)
+	if resp.StatusCode != 201 || v["native_responses"] != true {
+		t.Fatalf("create: %d %v", resp.StatusCode, v)
+	}
+	chID := int64(v["id"].(float64))
+	resp = env.call(t, http.MethodGet, "/api/channels", "")
+	v = readJSON(t, resp)
+	row := v["data"].([]any)[0].(map[string]any)
+	if row["native_responses"] != true {
+		t.Errorf("list should carry native_responses: %v", row)
+	}
+	// 更新时显式关掉
+	resp = env.call(t, http.MethodPut, "/api/channels/"+itoa(chID),
+		`{"name":"n","base_url":"http://x","api_key":"k","native_responses":false}`)
+	if resp.StatusCode != 200 {
+		t.Fatalf("update: %d", resp.StatusCode)
+	}
+	readJSON(t, resp)
+	ch, _ := env.st.GetChannel(context.Background(), chID)
+	if ch.NativeResponses {
+		t.Error("native_responses should be updated to false")
 	}
 }
 

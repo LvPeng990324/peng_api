@@ -13,14 +13,15 @@ import (
 )
 
 type channelInput struct {
-	Name       string `json:"name"`
-	Type       string `json:"type"`
-	QuotaType  string `json:"quota_type"`
-	QuotaToken string `json:"quota_token"`
-	BaseURL    string `json:"base_url"`
-	APIKey     string `json:"api_key"`
-	Enabled    *bool  `json:"enabled"`
-	Remark     string `json:"remark"`
+	Name            string `json:"name"`
+	Type            string `json:"type"`
+	QuotaType       string `json:"quota_type"`
+	QuotaToken      string `json:"quota_token"`
+	BaseURL         string `json:"base_url"`
+	APIKey          string `json:"api_key"`
+	NativeResponses bool   `json:"native_responses"`
+	Enabled         *bool  `json:"enabled"`
+	Remark          string `json:"remark"`
 }
 
 // validate 在保存渠道时就把配置错误挡住：未知协议不应等到转发时才降级成 503。
@@ -48,7 +49,8 @@ func (in channelInput) validate(validType func(string) bool) string {
 func (in channelInput) toChannel(id int64, enabled bool) store.Channel {
 	return store.Channel{
 		ID: id, Name: in.Name, Type: in.Type, QuotaType: in.QuotaType, QuotaToken: in.QuotaToken,
-		BaseURL: in.BaseURL, APIKey: in.APIKey, Enabled: enabled, Remark: in.Remark,
+		BaseURL: in.BaseURL, APIKey: in.APIKey, NativeResponses: in.NativeResponses,
+		Enabled: enabled, Remark: in.Remark,
 	}
 }
 
@@ -217,6 +219,46 @@ type testChannelInput struct {
 	UserPrompt   string `json:"user_prompt"`
 }
 
+// channelTestResult 是单个请求格式的探测结果。
+type channelTestResult struct {
+	Success      bool   `json:"success"`
+	LatencyMS    int64  `json:"latency_ms"`
+	HTTPStatus   *int   `json:"http_status,omitempty"`
+	Error        string `json:"error,omitempty"`
+	RequestBody  string `json:"request_body"`
+	ResponseBody string `json:"response_body,omitempty"`
+}
+
+type channelTestResults struct {
+	Chat      channelTestResult `json:"chat"`
+	Responses channelTestResult `json:"responses"`
+}
+
+// runFormatTest 执行一次上游探测并填充结果。
+func runFormatTest(call func() (provider.Result, error), body string) channelTestResult {
+	start := time.Now()
+	res, err := call()
+	out := channelTestResult{
+		LatencyMS:   time.Since(start).Milliseconds(),
+		RequestBody: body,
+	}
+	switch {
+	case err != nil:
+		out.Error = err.Error()
+	case res.OK():
+		out.Success = true
+		st := res.HTTPStatus
+		out.HTTPStatus = &st
+		out.ResponseBody = string(res.Body)
+	default:
+		st := res.HTTPStatus
+		out.HTTPStatus = &st
+		out.ResponseBody = string(res.Body)
+		out.Error = fmt.Sprintf("upstream returned %d", res.HTTPStatus)
+	}
+	return out
+}
+
 func (h channelAPI) testChannel(w http.ResponseWriter, r *http.Request) {
 	ch, ok := h.loadChannel(w, r)
 	if !ok {
@@ -256,41 +298,48 @@ func (h channelAPI) testChannel(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, "unknown channel type: "+ch.Type)
 		return
 	}
+	ep := endpointOf(ch)
+
+	// Chat Completions 探测：沿用原有的 system + user 消息结构
 	messages := make([]map[string]string, 0, 2)
 	if strings.TrimSpace(in.SystemPrompt) != "" {
 		messages = append(messages, map[string]string{"role": "system", "content": in.SystemPrompt})
 	}
 	messages = append(messages, map[string]string{"role": "user", "content": in.UserPrompt})
-	reqBody, err := json.Marshal(map[string]any{
+	chatBodyObj := map[string]any{
 		"model":    in.Model,
 		"messages": messages,
 		"stream":   false,
-	})
+	}
+	chatBody, err := json.Marshal(chatBodyObj)
 	if err != nil {
 		httpx.InternalError(w, err)
 		return
 	}
-	start := time.Now()
-	res, err := p.Chat(r.Context(), endpointOf(ch), provider.ChatRequest{
-		Model: in.Model, Body: reqBody, Stream: false,
-	})
-	out := map[string]any{
-		"latency_ms":   time.Since(start).Milliseconds(),
-		"request_body": string(reqBody),
+
+	// Responses 探测：直接打上游原生 /responses，验证“原生支持”而不是网关翻译
+	respObj := map[string]any{
+		"model":  in.Model,
+		"input":  in.UserPrompt,
+		"stream": false,
 	}
-	switch {
-	case err != nil:
-		out["success"] = false
-		out["error"] = err.Error()
-	case res.OK():
-		out["success"] = true
-		out["http_status"] = res.HTTPStatus
-		out["response_body"] = string(res.Body)
-	default:
-		out["success"] = false
-		out["http_status"] = res.HTTPStatus
-		out["response_body"] = string(res.Body)
-		out["error"] = fmt.Sprintf("upstream returned %d", res.HTTPStatus)
+	if strings.TrimSpace(in.SystemPrompt) != "" {
+		respObj["instructions"] = in.SystemPrompt
 	}
-	httpx.JSON(w, http.StatusOK, out)
+	respBody, err := json.Marshal(respObj)
+	if err != nil {
+		httpx.InternalError(w, err)
+		return
+	}
+
+	ctx := r.Context()
+	results := channelTestResults{
+		Chat: runFormatTest(func() (provider.Result, error) {
+			return p.Chat(ctx, ep, provider.ChatRequest{Model: in.Model, Body: chatBody, Stream: false})
+		}, string(chatBody)),
+		Responses: runFormatTest(func() (provider.Result, error) {
+			return p.Responses(ctx, ep, provider.ChatRequest{Model: in.Model, Body: respBody, Stream: false})
+		}, string(respBody)),
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"model": in.Model, "results": results})
 }

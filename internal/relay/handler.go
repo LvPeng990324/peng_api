@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"time"
@@ -22,6 +23,25 @@ func NewEngine(st *store.Store, reg *provider.Registry, autoDisable time.Duratio
 }
 
 func (e *Engine) ChatCompletions(w http.ResponseWriter, r *http.Request) {
+	e.serve(w, r, func(raw []byte) (surface, error) {
+		req, err := parseRequestBody(raw)
+		if err != nil {
+			if errors.Is(err, errModelRequired) {
+				return nil, err
+			}
+			return nil, errInvalidRequestBody
+		}
+		return &chatSurface{req: req}, nil
+	})
+}
+
+func (e *Engine) Responses(w http.ResponseWriter, r *http.Request) {
+	e.serve(w, r, func(raw []byte) (surface, error) {
+		return parseResponsesSurface(raw)
+	})
+}
+
+func (e *Engine) serve(w http.ResponseWriter, r *http.Request, parse func([]byte) (surface, error)) {
 	tok := auth.TokenFrom(r.Context())
 	if tok == nil {
 		httpx.OpenAIError(w, http.StatusUnauthorized, "missing bearer token")
@@ -32,9 +52,16 @@ func (e *Engine) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 		httpx.OpenAIError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	req, err := parseRequestBody(raw)
+	surf, err := parse(raw)
 	if err != nil {
-		httpx.OpenAIError(w, http.StatusBadRequest, "invalid request: model is required")
+		msg := "invalid request: " + err.Error()
+		switch {
+		case errors.Is(err, errModelRequired):
+			msg = "invalid request: model is required"
+		case errors.Is(err, errInvalidRequestBody):
+			msg = "invalid request body"
+		}
+		httpx.OpenAIError(w, http.StatusBadRequest, msg)
 		return
 	}
 	requestID, err := newUUID()
@@ -48,7 +75,7 @@ func (e *Engine) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 	if tok.ForceMappingID > 0 {
 		mapping, err = e.store.ResolveMappingByID(r.Context(), tok.ForceMappingID)
 	} else {
-		mapping, err = e.store.ResolveMapping(r.Context(), req.model)
+		mapping, err = e.store.ResolveMapping(r.Context(), surf.modelName())
 	}
 	if err != nil {
 		httpx.InternalOpenAIError(w, err)
@@ -59,22 +86,28 @@ func (e *Engine) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 			// 删除映射时 store.DeleteMapping 会同步清空引用，走到这里只可能是数据被手工改坏
 			httpx.OpenAIError(w, http.StatusNotFound, "forced mapping not found")
 		} else {
-			httpx.OpenAIError(w, http.StatusNotFound, "model not found: "+req.model)
+			httpx.OpenAIError(w, http.StatusNotFound, "model not found: "+surf.modelName())
 		}
 		return
 	}
-	candidates, err := e.store.SelectModels(r.Context(), mapping.ID)
+	all, err := e.store.SelectModels(r.Context(), mapping.ID)
 	if err != nil {
 		httpx.InternalOpenAIError(w, err)
 		return
 	}
-	if len(candidates) == 0 {
+	if len(all) == 0 {
 		httpx.OpenAIError(w, http.StatusServiceUnavailable, "no available model: "+mapping.Name)
+		return
+	}
+	candidates := surf.retainCandidates(all)
+	if len(candidates) == 0 {
+		httpx.OpenAIError(w, http.StatusBadRequest,
+			"request uses native-only Responses features, but no available channel supports native Responses API")
 		return
 	}
 	e.run(&dispatch{
 		w: w, r: r, tok: tok, mapping: mapping, candidates: candidates,
-		req: req, requestID: requestID, agent: clientAgent(r),
+		surface: surf, requestID: requestID, agent: clientAgent(r),
 	})
 }
 
