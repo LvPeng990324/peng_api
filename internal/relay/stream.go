@@ -135,6 +135,16 @@ func streamWithProcessor(ctx context.Context, w http.ResponseWriter, src io.Read
 				return
 			}
 			if proc.Done() {
+				// SSE 的事件由空行派发。终态事件（response.completed 等）的数据行
+				// 之后上游还会紧跟一个空行，而这里已经停止读流了：少了这个空行，
+				// 严格按事件分派的客户端（如 codex / OpenAI Responses SDK）会认为
+				// 流在终态事件之前就断了，于是反复重连、永远收不到终态。
+				// 已经写出的字节没有以空行收尾时补一个换行，把当前事件收尾。
+				if !bytes.HasSuffix(acc.Bytes(), []byte("\n\n")) {
+					if !writeOut([]byte("\n")) {
+						return
+					}
+				}
 				if f := proc.Failure(); f != "" {
 					complete(store.LogStatusFailed, f)
 				} else {

@@ -489,3 +489,106 @@ func TestParseUsageResponses(t *testing.T) {
 		t.Error("missing usage should return nils")
 	}
 }
+
+func TestTranslateRequestNamespaceToolsFlattened(t *testing.T) {
+	body := map[string]any{
+		"model": "m", "input": "hi",
+		"tools": []any{
+			map[string]any{"type": "function", "name": "exec_command", "parameters": map[string]any{"type": "object"}},
+			map[string]any{"type": "namespace", "name": "goals", "tools": []any{
+				map[string]any{"type": "function", "name": "create_goal", "parameters": map[string]any{"type": "object"}},
+				map[string]any{"type": "function", "name": "update_goal", "description": "d"},
+			}},
+		},
+	}
+	chat, nativeOnly, err := TranslateRequest(body)
+	if err != nil {
+		t.Fatalf("TranslateRequest: %v", err)
+	}
+	if nativeOnly {
+		t.Errorf("namespace tools are translatable, request must not be nativeOnly")
+	}
+	tools, _ := chat["tools"].([]any)
+	if len(tools) != 3 {
+		t.Fatalf("want 3 flattened function tools, got %d: %v", len(tools), tools)
+	}
+	names := make([]string, 0, len(tools))
+	for _, raw := range tools {
+		tool, _ := raw.(map[string]any)
+		fn, _ := tool["function"].(map[string]any)
+		if tool["type"] != "function" {
+			t.Errorf("flattened tool type = %v", tool["type"])
+		}
+		names = append(names, fn["name"].(string))
+	}
+	want := []string{"exec_command", "create_goal", "update_goal"}
+	for i, w := range want {
+		if names[i] != w {
+			t.Errorf("tool[%d] name = %q, want %q (all=%v)", i, names[i], w, names)
+		}
+	}
+}
+
+func TestTranslateRequestReasoningBecomesReasoningContent(t *testing.T) {
+	cases := []struct {
+		name string
+		item map[string]any
+		want string
+	}{
+		{"summary", map[string]any{"type": "reasoning", "summary": []any{
+			map[string]any{"type": "summary_text", "text": "先想一下"},
+		}}, "先想一下"},
+		{"content", map[string]any{"type": "reasoning", "content": []any{
+			map[string]any{"type": "reasoning_text", "text": "推理原文"},
+		}}, "推理原文"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body := map[string]any{"model": "m", "input": []any{
+				map[string]any{"type": "message", "role": "user", "content": "hi"},
+				tc.item,
+				map[string]any{"type": "message", "role": "assistant", "content": []any{
+					map[string]any{"type": "output_text", "text": "hello"},
+				}},
+			}}
+			chat, _, err := TranslateRequest(body)
+			if err != nil {
+				t.Fatalf("TranslateRequest: %v", err)
+			}
+			msgs, _ := chat["messages"].([]any)
+			last, _ := msgs[len(msgs)-1].(map[string]any)
+			if last["role"] != "assistant" {
+				t.Fatalf("last message role = %v", last["role"])
+			}
+			if got, _ := last["reasoning_content"].(string); got != tc.want {
+				t.Errorf("reasoning_content = %q, want %q (msgs=%v)", got, tc.want, msgs)
+			}
+		})
+	}
+}
+
+func TestTranslateRequestReasoningAttachesToToolCallMessage(t *testing.T) {
+	body := map[string]any{"model": "m", "input": []any{
+		map[string]any{"type": "message", "role": "user", "content": "hi"},
+		map[string]any{"type": "reasoning", "summary": []any{map[string]any{"type": "summary_text", "text": "要调工具"}}},
+		map[string]any{"type": "function_call", "call_id": "c1", "name": "exec_command", "arguments": "{}"},
+		map[string]any{"type": "function_call_output", "call_id": "c1", "output": "ok"},
+	}}
+	chat, _, err := TranslateRequest(body)
+	if err != nil {
+		t.Fatalf("TranslateRequest: %v", err)
+	}
+	msgs, _ := chat["messages"].([]any)
+	var assistant map[string]any
+	for _, raw := range msgs {
+		if m, ok := raw.(map[string]any); ok && m["role"] == "assistant" {
+			assistant = m
+		}
+	}
+	if assistant == nil {
+		t.Fatalf("no assistant message built: %v", msgs)
+	}
+	if got, _ := assistant["reasoning_content"].(string); got != "要调工具" {
+		t.Errorf("assistant reasoning_content = %q, want 要调工具", got)
+	}
+}

@@ -1243,3 +1243,43 @@ func TestFinishStreamReportsProgress(t *testing.T) {
 		t.Errorf("final progress report: %v", reports)
 	}
 }
+
+// 原生 Responses 透传时，上游的终态事件后面可能连一个空行一起发出来；relay 在读到
+// 终态就停流，必须自己把这个空行补上，否则严格按 SSE 事件分派的客户端（codex 等）
+// 会一直认为「流在 response.completed 之前断了」，反复重连。
+func TestEngineNativeResponsesStreamTerminatesTerminalEvent(t *testing.T) {
+	up := newFakeUpstream(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/responses" {
+			t.Errorf("upstream path = %q, want /responses", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fl := w.(http.Flusher)
+		io.WriteString(w, "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r1\",\"status\":\"in_progress\"}}\n\n")
+		fl.Flush()
+		// 终态事件不带结尾空行，模拟上游关流前只写了 data 行
+		io.WriteString(w, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"completed\",\"usage\":{\"input_tokens\":7,\"output_tokens\":3}}}\n")
+		fl.Flush()
+	})
+	defer up.close()
+
+	env := newTestEnv(t, 5*time.Second)
+	ch, m := env.addModel(t, "ch", up.url(), "m1")
+	env.markNative(t, ch)
+	env.addMapping(t, "m1", m.ID)
+
+	resp := env.responses(t, `{"model":"m1","input":"hi","stream":true}`)
+	body := readBody(t, resp)
+	if resp.StatusCode != 200 {
+		t.Fatalf("status=%d body=%s", resp.StatusCode, body)
+	}
+	if !strings.Contains(body, "event: response.completed") {
+		t.Fatalf("terminal event missing: %q", body)
+	}
+	if !strings.HasSuffix(body, "}\n\n") {
+		t.Errorf("terminal SSE event is not terminated by a blank line: %q", body)
+	}
+	logs, _, _ := env.st.ListLogs(context.Background(), store.LogFilter{Page: 1, Size: 10})
+	if len(logs) == 0 || logs[0].Status != "success" {
+		t.Fatalf("stream log: %+v", logs)
+	}
+}

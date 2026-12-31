@@ -71,25 +71,40 @@ func TranslateRequest(in map[string]any) (chat map[string]any, nativeOnly bool, 
 				return nil, false, fmt.Errorf("tool must be an object")
 			}
 			typ, _ := t["type"].(string)
-			if typ != "function" {
+			switch typ {
+			case "function":
+				out, err := chatFunctionTool(t)
+				if err != nil {
+					return nil, false, err
+				}
+				outTools = append(outTools, out)
+			case "namespace":
+				// namespace 只是把一组 function 工具打包命名的容器（codex 的
+				// goals / multi_agent / message_user 等）。chat 上游没有这种结构，
+				// 但里面的工具本身完全表达得出：摊平成普通 function 工具。
+				// 之前按「未知类型」处理会让请求被判成 nativeOnly 并把工具丢掉，
+				// 纯 chat 渠道的映射会因此直接 400。
+				inner, _ := t["tools"].([]any)
+				for _, raw := range inner {
+					it, ok := raw.(map[string]any)
+					if !ok {
+						return nil, false, fmt.Errorf("namespace tool must be an object")
+					}
+					if innerTyp, _ := it["type"].(string); innerTyp != "" && innerTyp != "function" {
+						nativeOnly = true
+						continue
+					}
+					out, err := chatFunctionTool(it)
+					if err != nil {
+						return nil, false, err
+					}
+					outTools = append(outTools, out)
+				}
+			default:
+				// web_search / file_search / computer_use 这类服务端内置工具 chat
+				// 上游表达不了：标记 nativeOnly，让调度层只挑声明了原生 Responses 的渠道。
 				nativeOnly = true
-				continue
 			}
-			name, _ := t["name"].(string)
-			if name == "" {
-				return nil, false, fmt.Errorf("function tool name is required")
-			}
-			fn := map[string]any{"name": name}
-			if v, ok := t["description"]; ok {
-				fn["description"] = v
-			}
-			if v, ok := t["parameters"]; ok {
-				fn["parameters"] = v
-			}
-			if v, ok := t["strict"]; ok {
-				fn["strict"] = v
-			}
-			outTools = append(outTools, map[string]any{"type": "function", "function": fn})
 		}
 		if len(outTools) > 0 {
 			chat["tools"] = outTools
@@ -157,6 +172,25 @@ func TranslateRequest(in map[string]any) (chat map[string]any, nativeOnly bool, 
 	return chat, nativeOnly, nil
 }
 
+// chatFunctionTool 把 Responses 的 function 工具定义转成 chat 的 tools 项。
+func chatFunctionTool(t map[string]any) (map[string]any, error) {
+	name, _ := t["name"].(string)
+	if name == "" {
+		return nil, fmt.Errorf("function tool name is required")
+	}
+	fn := map[string]any{"name": name}
+	if v, ok := t["description"]; ok {
+		fn["description"] = v
+	}
+	if v, ok := t["parameters"]; ok {
+		fn["parameters"] = v
+	}
+	if v, ok := t["strict"]; ok {
+		fn["strict"] = v
+	}
+	return map[string]any{"type": "function", "function": fn}, nil
+}
+
 // translateInput 把 Responses 的 input（字符串或 item 数组）转成 chat messages。
 func translateInput(input any) ([]any, bool, error) {
 	switch v := input.(type) {
@@ -166,11 +200,17 @@ func translateInput(input any) ([]any, bool, error) {
 		out := make([]any, 0, len(v))
 		nativeOnly := false
 		var pendingCalls []any // 连续 function_call 合并进同一条 assistant 消息
+		pendingReasoning := "" // 待回填给 assistant 消息的推理原文
 		flushCalls := func() {
 			if len(pendingCalls) == 0 {
 				return
 			}
-			out = append(out, map[string]any{"role": "assistant", "content": nil, "tool_calls": pendingCalls})
+			msg := map[string]any{"role": "assistant", "content": nil, "tool_calls": pendingCalls}
+			if pendingReasoning != "" {
+				msg["reasoning_content"] = pendingReasoning
+				pendingReasoning = ""
+			}
+			out = append(out, msg)
 			pendingCalls = nil
 		}
 		for _, raw := range v {
@@ -193,7 +233,12 @@ func translateInput(input any) ([]any, bool, error) {
 				if err != nil {
 					return nil, false, err
 				}
-				out = append(out, map[string]any{"role": role, "content": content})
+				msg := map[string]any{"role": role, "content": content}
+				if role == "assistant" && pendingReasoning != "" {
+					msg["reasoning_content"] = pendingReasoning
+					pendingReasoning = ""
+				}
+				out = append(out, msg)
 			case "function_call":
 				callID, _ := item["call_id"].(string)
 				name, _ := item["name"].(string)
@@ -218,7 +263,23 @@ func translateInput(input any) ([]any, bool, error) {
 					"role": "tool", "tool_call_id": callID, "content": stringifyOutput(item["output"]),
 				})
 			case "reasoning":
-				// 上游返回的推理快照对 chat 上游没有语义，跳过
+				// thinking 上游（DeepSeek 等）要求把推理原文随 assistant 消息一起回传
+				// （chat 侧字段 reasoning_content）。以前直接跳过，多轮请求会被上游
+				// 以「reasoning_content must be passed back」拒掉。
+				if text := reasoningText(item); text != "" {
+					attached := false
+					if n := len(out); n > 0 {
+						if prev, ok := out[n-1].(map[string]any); ok && prev["role"] == "assistant" {
+							if _, has := prev["reasoning_content"]; !has {
+								prev["reasoning_content"] = text
+								attached = true
+							}
+						}
+					}
+					if !attached {
+						pendingReasoning = text
+					}
+				}
 			case "item_reference":
 				nativeOnly = true
 			default:
@@ -230,6 +291,29 @@ func translateInput(input any) ([]any, bool, error) {
 	default:
 		return nil, false, fmt.Errorf("input must be a string or an array")
 	}
+}
+
+// reasoningText 取出一条 reasoning item 的推理原文：优先 content 里的
+// reasoning_text 分片，没有就退回 summary 里的摘要文本。
+func reasoningText(item map[string]any) string {
+	var b strings.Builder
+	appendParts := func(v any) {
+		parts, _ := v.([]any)
+		for _, raw := range parts {
+			part, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			if s, ok := part["text"].(string); ok && s != "" {
+				b.WriteString(s)
+			}
+		}
+	}
+	appendParts(item["content"])
+	if b.Len() == 0 {
+		appendParts(item["summary"])
+	}
+	return b.String()
 }
 
 func translateMessageContent(content any) (any, error) {
